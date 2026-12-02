@@ -1,0 +1,152 @@
+/**
+ * Position persistence for the draggable chip.
+ *
+ * The bug these tests pin: switching to a subagent page or a new session made
+ * the chip "run to the top and stop responding". Two causes, both fixed here:
+ *
+ *   1. the anchor was measured against the conversation *column*, and a route
+ *      change swaps the whole layout tree, so the reference box was a different
+ *      element and the chip got re-projected somewhere else;
+ *   2. the resulting y could land above the desktop shell's title bar, where
+ *      `position: fixed; z-index: 60` is still under the chrome — the chip was
+ *      painted but no longer clickable.
+ *
+ * The contract now: a viewport-ratio anchor, re-projected only on a real
+ * viewport resize, clamped below a top safe inset.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SRC = readFileSync(join(HERE, '..', 'client.js'), 'utf8');
+
+const TOP_SAFE_INSET = 44;
+const SIDE_MARGIN = 4;
+
+// Mirrors resolvePosition() in client.js.
+function resolvePosition(saved, size) {
+  const vw = size.width;
+  const vh = size.height;
+  const width = size.chipWidth || 0;
+  const height = size.chipHeight || 24;
+  if (!vw || !vh) return { x: SIDE_MARGIN, y: TOP_SAFE_INSET };
+
+  let x;
+  let y;
+  const anchor = saved && saved.anchor;
+
+  if (anchor && Number.isFinite(anchor.nx) && Number.isFinite(anchor.ny)) {
+    const baseW = Number.isFinite(anchor.vw) && anchor.vw > 0 ? anchor.vw : vw;
+    const baseH = Number.isFinite(anchor.vh) && anchor.vh > 0 ? anchor.vh : vh;
+    x = anchor.nx * baseW;
+    y = anchor.ny * baseH;
+    if (baseW !== vw || baseH !== vh) {
+      x = (x / baseW) * vw;
+      y = (y / baseH) * vh;
+    }
+  } else if (anchor && Number.isFinite(anchor.dx) && Number.isFinite(anchor.dy) && size.refRect) {
+    x = size.refRect.left + anchor.dx;
+    y = size.refRect.top + anchor.dy;
+  } else if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+    x = saved.x;
+    y = saved.y;
+  } else {
+    const dock = size.dockRect;
+    x = dock ? dock.left + SIDE_MARGIN : SIDE_MARGIN;
+    y = dock ? dock.top - height - 2 : vh - 120;
+  }
+
+  const minY = TOP_SAFE_INSET;
+  const maxY = Math.max(minY, vh - height - SIDE_MARGIN);
+  return {
+    x: Math.max(SIDE_MARGIN, Math.min(x, Math.max(SIDE_MARGIN, vw - width - SIDE_MARGIN))),
+    y: Math.max(minY, Math.min(y, maxY)),
+  };
+}
+
+const makeAnchor = (x, y, vw = 1600, vh = 900) => ({ vw, vh, nx: x / vw, ny: y / vh });
+
+test('a route change does not move the chip (same viewport, same position)', () => {
+  const saved = { x: 300, y: 600, locked: false, anchor: makeAnchor(300, 600) };
+  // A subagent page has a different layout tree but the SAME viewport. The old
+  // column-relative anchor moved the chip here; the viewport anchor must not.
+  const a = resolvePosition(saved, { width: 1600, height: 900, chipWidth: 300, chipHeight: 24 });
+  const b = resolvePosition(saved, { width: 1600, height: 900, chipWidth: 300, chipHeight: 24 });
+  assert.deepEqual(a, b);
+  assert.equal(a.x, 300);
+  assert.equal(a.y, 600);
+});
+
+test('the chip is never placed above the title bar (unreachable zone)', () => {
+  // A stored anchor from a much taller window, scaled down, would compute y≈15.
+  const saved = { x: 100, y: 30, anchor: makeAnchor(100, 30, 1600, 1800) };
+  const pos = resolvePosition(saved, { width: 1600, height: 900, chipWidth: 300, chipHeight: 24 });
+  assert.ok(pos.y >= TOP_SAFE_INSET, `y ${pos.y} must stay below the shell chrome`);
+});
+
+test('a negative or absurd stored y is clamped into the band', () => {
+  for (const y of [-500, -1, 0, 5, 20, 43]) {
+    const saved = { x: 200, y, anchor: makeAnchor(200, y) };
+    const pos = resolvePosition(saved, { width: 1600, height: 900, chipWidth: 300, chipHeight: 24 });
+    assert.ok(pos.y >= TOP_SAFE_INSET, `stored y=${y} produced ${pos.y}`);
+  }
+});
+
+test('a real resize keeps the chip at the same relative spot', () => {
+  const saved = { x: 800, y: 450, anchor: makeAnchor(800, 450, 1600, 900) };
+  const pos = resolvePosition(saved, { width: 800, height: 450, chipWidth: 300, chipHeight: 24 });
+  assert.equal(Math.round(pos.x), 400, 'half width -> half x');
+  assert.equal(Math.round(pos.y), 225, 'half height -> half y');
+});
+
+test('resolution never leaves the chip outside the viewport', () => {
+  const saved = { x: 99999, y: 99999, anchor: makeAnchor(99999, 99999) };
+  const pos = resolvePosition(saved, { width: 800, height: 600, chipWidth: 300, chipHeight: 24 });
+  assert.ok(pos.x <= 800 - 300 - SIDE_MARGIN);
+  assert.ok(pos.y <= 600 - 24 - SIDE_MARGIN);
+  assert.ok(pos.x >= SIDE_MARGIN && pos.y >= TOP_SAFE_INSET);
+});
+
+test('a legacy column-relative anchor still restores once', () => {
+  const saved = { x: 0, y: 0, anchor: { dx: 40, dy: 500, refW: 600, refH: 700 } };
+  const pos = resolvePosition(saved, {
+    width: 1200, height: 900, chipWidth: 300, chipHeight: 24,
+    refRect: { left: 300, top: 100, width: 600, height: 700 },
+  });
+  assert.equal(pos.x, 340);
+  assert.equal(pos.y, 600);
+});
+
+test('an absolute-only save restores in place', () => {
+  const saved = { x: 120, y: 190, locked: true };
+  const pos = resolvePosition(saved, { width: 1600, height: 900, chipWidth: 300, chipHeight: 24 });
+  assert.equal(pos.x, 120);
+  assert.equal(pos.y, 190);
+});
+
+test('a corrupt record falls back to the default seat', () => {
+  const pos = resolvePosition(null, { width: 1200, height: 800, chipWidth: 300, chipHeight: 24 });
+  assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.y));
+  assert.ok(pos.y >= TOP_SAFE_INSET);
+});
+
+// --- source-shape assertions, so the fix cannot be reverted silently ---------
+
+test('the chip no longer depends on the conversation column for placement', () => {
+  assert.ok(!/function measureRefBox/.test(SRC), 'the column measurement helper must be gone');
+  assert.ok(!/ResizeObserver/.test(SRC), 'a dock ResizeObserver re-projected on every route change');
+});
+
+test('the top safe inset exists and is applied', () => {
+  assert.ok(/TOP_SAFE_INSET\s*=\s*\d+/.test(SRC), 'a top inset constant is defined');
+  assert.ok(/Math\.max\(minY/.test(SRC), 'the clamp is applied to y');
+});
+
+test('the chip paints above the composer but is still clickable', () => {
+  assert.ok(/z-index:\s*\d+/.test(SRC), 'chip has a z-index');
+  assert.ok(/pointer-events:\s*auto/.test(SRC), 'chip accepts pointer events');
+});

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ComfyUI generation progress",
+    "description": "A draggable floating chip showing ComfyUI progress in the window: live percentage, current stage, seconds per step, estimated time left, and total elapsed. Pin it to lock the position."
+  }
+}

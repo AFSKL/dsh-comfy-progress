@@ -1,0 +1,21 @@
+# dsh-comfy-progress bundle patch.
+#
+# Mounts one Host row. The Host half owns the single ComfyUI poller and serves
+# /comfy-progress/api/snapshot; the Client half renders the dock row.
+#
+# `config` is validated and clamped by index.js itself (this package exports no
+# `Config` on purpose: it is installed as a junction, so a third-party schema
+# import would be resolved from the workspace and fail). Every field is optional.
+- insert:
+    - id: comfy-progress
+      name: '@local/dsh-comfy-progress'
+      config:
+        baseUrl: http://127.0.0.1:8188
+        pollMs: 500
+        idlePollMs: 2000
+        offlineMaxMs: 3000
+        requestTimeoutMs: 1500
+        hideWhenIdle: false
+        showFinishedMs: 8000
+        # 位置不再由配置决定：进度条可以直接拖动，点右侧小锁固定，
+        # 位置存在浏览器 localStorage 里，下次打开自动回到原处。

@@ -1,0 +1,51 @@
+{
+  "name": "@local/dsh-comfy-progress",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Persistent ComfyUI generation progress in the Harness composer dock: stage, percent, seconds per step, and ETA.",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "comfyui",
+    "plugin",
+    "progress"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AFSKL/dsh-comfy-progress.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AFSKL/dsh-comfy-progress/issues"
+  },
+  "homepage": "https://github.com/AFSKL/dsh-comfy-progress#readme",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "lib/pure.js",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "comfyui-node/**"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

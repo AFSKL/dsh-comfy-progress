@@ -1,0 +1,405 @@
+# dsh-comfy-progress
+
+在 Harness Web UI 的输入框上方常驻一条 ComfyUI 出图进度：蓝色进度条 + 阶段名 + 百分比 + 每步秒数 + 预计剩余 + 总进度。阶段结束后在同一条进度条上接着显示下一阶段（例如 `VAE 解码` → `采样`）。没有任务时进度条保留并显示空闲状态。
+
+---
+
+## 一、版本要求（重要，先读）
+
+本插件是在 **DSH Desktop 0.2.1-rc.2** 上开发和验证的。它用到的客户端槽位和桌面壳行为与你安装的版本强相关，所以先核对版本。
+
+### 支持的版本
+
+| 组件 | 要求 | 说明 |
+|---|---|---|
+| DSH Desktop | **0.2.2-rc.5** 及以上 | 当前开发验证版本；进度条挂在 `shell.overlay` 槽位 |
+| DSH Desktop（旧） | 0.2.1-rc.2 | 可用，但用的是旧槽位 `conversation.input.dock` |
+
+> **0.2.2 有一个破坏性变化**：composer 变成了**可拖动、可停靠的容器**。挂在它内部的 `position: fixed` 元素会相对该容器定位，而不是相对视口 —— 结果是进度条跟着输入框跑，且无法拖到窗口上方。0.2.2 起本插件改用 `shell.overlay`（帧级浮层，位于所有列之外，没有变换祖先），这个问题不再出现。
+>
+> 如果你在 0.2.2+ 上装的是旧版本插件，就是这个症状；更新插件即可。
+
+### 怎么查自己的版本
+
+在 DSH 里问 AI，或看安装目录 `resources/app.asar` 下 `@deepseek-ai/dsh` 的 `package.json` 里的 `version`；也可以看设置 → 关于。
+
+### 版本不一致会怎样
+
+| 情况 | 后果 |
+|---|---|
+| 低于 `0.2.1-rc.2` | 槽位结构不同，进度条**可能不显示**（Host 接口仍可用） |
+| `0.2.1` 附近 | 需用旧版插件（`conversation.input.dock`） |
+| `0.2.2` 及以上 | 用当前版本（`shell.overlay`） |
+
+> 插件本身不会破坏 DSH —— `apply()` 整体包了 try/catch，注册失败时静默跳过，最坏情况只是不显示，不会导致启动失败。
+
+---
+
+## 二、安装（三步）
+
+### 第 1 步：放插件本体
+
+把解压出来的 `dsh-comfy-progress` 整个目录放到任意位置（建议与其它本地插件放在一起），然后在 DSH 中用插件管理器安装：
+
+```
+plugin_manager install_bundle  target = <该目录的绝对路径>
+```
+
+或者手工方式：在 profile 的 `package.json` 的 `dsh.profile.bundles` 数组里加上本包的路径/名称。
+
+### 第 2 步：装 ComfyUI 侧的桥接节点（可选，但强烈建议）
+
+不装也能用（会降级到解析日志，精度较差）；装了才能拿到**每个节点的精确进度**。
+
+把 `comfyui-node/dsh_progress_bridge/__init__.py` 复制到：
+
+```
+<你的ComfyUI>/custom_nodes/dsh_progress_bridge/__init__.py
+```
+
+（本压缩包内已附带该文件，在 `comfyui-node/` 目录下。注意要保留目录层级：`custom_nodes/dsh_progress_bridge/__init__.py`。）
+
+然后重启 ComfyUI。
+
+它是只读的 `GET /dsh/progress` 路由，不注册任何节点、不加前端资源；删掉目录即完全卸载。
+
+### 第 3 步：刷新页面
+
+Client 半边是在**页面加载时**组装的。装好后已打开的页面不会自动出现进度条，**按一次 F5** 即可。之后每次打开都会自动带上。
+
+---
+
+## 三、装完怎么验证
+
+### 1. 进度条出现
+
+输入框上方应该出现一条进度条（空闲时是灰色）。
+
+### 2. Host 接口通了
+
+浏览器或命令行访问：
+
+```
+http://127.0.0.1:<你的DSH端口>/comfy-progress/api/snapshot
+```
+
+返回 JSON，`status` 为 `idle` / `running` / `offline` 之一即正常。
+
+### 3. 设置页在
+
+设置 → 找「ComfyUI 进度条」页。
+
+### 4. 桥接生效（如果装了第 2 步）
+
+启动 ComfyUI 后访问：
+
+```
+http://127.0.0.1:8188/dsh/progress
+```
+
+返回 `{"prompt_id": ..., "nodes": {...}}` 即正常。出图时 `snapshot` 里的 `source` 应该是 `bridge`；如果是 `logs` 说明桥接没生效。
+
+---
+
+## 四、常见问题
+
+**进度条不显示**
+
+1. 确认刷新过页面（F5）
+2. 确认版本符合上面的要求
+3. 打开 DSH 的开发者工具控制台，看有没有 `[dsh-comfy-progress]` 开头的报错
+4. 访问 `/comfy-progress/api/snapshot`，能返回 JSON 说明 Host 半边正常，问题在 Client 半边
+
+**一直显示「ComfyUI 未连接」**
+
+ComfyUI 没启动，或端口不是 `8188`。改端口：设置 → ComfyUI 进度条 → 连接 → ComfyUI 地址。
+
+**有进度但没有每步秒数 / 剩余时间**
+
+说明走的是日志降级路径，或刚出图还没到第一步。装了桥接节点会准很多。
+
+**阶段名显示不对**
+
+进度条左侧只显示**当前正在执行的阶段**（采样 / VAE 解码）。ComfyUI 在任务开始前会给图中每个节点写入 `value:1, max:1` 的占位值，插件会排除这些占位符，只保留真正驱动进度条的节点。
+
+这里没有「第几阶段 / 共几阶段」的计数，因为那个分母不可信（见下方「为什么没有阶段计数」）。如果阶段名本身不对，访问 `/comfy-progress/api/diag` 可以看到当前渲染的完整节点列表。
+
+**设置页保存不了**
+
+本插件用 GET 携带参数保存（因为这个桌面壳会把非 GET 请求拦成 405）。如果你的版本连 GET 也拦，设置页会显示保存失败——此时只能改 `cordis.patch.yml` 里的 `config`。
+
+**颜色 / 尺寸想调**
+
+设置 → ComfyUI 进度条。位置可以直接**拖动**进度条本身，右侧图钉按钮固定/解锁，位置自动记住。
+
+---
+
+## 五、这个插件做了什么（技术说明）
+
+### 为什么不是直接连 ComfyUI 的 WebSocket
+
+ComfyUI 0.42.1 的进度事件是**定向**的：
+
+- `server.py` 的 `send_json(event, data, sid)` 在 `sid` 非空时只发给那一个 socket；
+- `execution.py` 把 `server.client_id` 设成提交任务时 `extra_data["client_id"]`；
+- `main.py` 的 `progress` 与 `comfy_execution/progress.py` 的 `progress_state` 都按这个 id 发送。
+
+所以任何"另开一个 WebSocket 收进度"的做法都只能收到**自己提交的**任务。这正是"换个对话就失灵"的根因。本插件改为**服务端轮询**，与谁提交任务无关。
+
+### 两个数据来源
+
+| 优先级 | 来源 | 需要什么 | 精度 |
+|---|---|---|---|
+| 1 | `GET /dsh/progress` | ComfyUI 侧安装 `dsh_progress_bridge` | 每个节点的 `state/value/max`，精确 |
+| 2 | `GET /internal/logs/raw` | 无（ComfyUI 自带路由） | 从 tqdm 行解析 `n/total` 与 `s/it`，阶段标签为推断 |
+
+两条路径互不影响：bridge 缺失或升级后失配时自动降级到日志，出图本身完全不受影响。
+
+### 阶段是怎么判定的
+
+**ComfyUI 的 `ProgressBar` 是通用 hook**：`comfy_execution/progress.py` 按 `node_id` 记录，任何节点都能驱动它。但**不能无脑信任**，因为 `start_progress()` 在任务开始前会给图中每个节点写入占位状态。
+
+判定分两层：
+
+**① 预测（运行前）**：严格白名单
+
+```
+^KSampler | ^KSamplerAdvanced | ^SamplerCustom | ^VAEDecode | ^ImageUpscaleWithModel$
+排除：Loader | Select | LatentUpscale | ImageScale | VAEEncode
+```
+
+**② 观测（运行中）**：节点必须真的在驱动进度
+
+```js
+reports = state === 'running' || max > 1
+```
+
+**`value:1 / max:1` 是占位符，不是进度**——这是关键。ComfyUI 给每个未执行节点都写这个值，如果把它当成"已完成且有产出"，一个只有 2 个真实阶段的任务会显示成 `1/12`。
+
+`VAEEncode` 也被明确排除：ComfyUI 的 `VAEEncode.encode()` 就是一句 `vae.encode(pixels)`，没有任何 ProgressBar 调用。
+
+**为什么 `VAEDecode` 常常只有 0→100**：普通 `VAEDecode` 同样不调用 ProgressBar，只有 `VAEDecodeTiled` 才通过 `tiled_scale` 上报分块进度。插件如实反映，不编造中间值。
+
+### 总进度怎么算
+
+**全部计划阶段等权**：
+
+```
+overall = (已完成阶段数 + 当前阶段完成度) / 阶段总数
+```
+
+- 分母必须是**完整阶段表**，不能是「已经开始上报的阶段」——否则采样器独自运行时会是 `1/1 = 100%`，然后被单调锁永久钉死。
+- 采样器跑 18%（两阶段任务）→ 总进度约 **9%**。
+- 采样器跑完、VAE 尚未开始 → 正好 **50%**。
+
+### 诊断接口
+
+```
+GET /comfy-progress/api/diag               → 最近一次客户端上报
+GET /comfy-progress/api/diag?report=<json> → 客户端主动上报
+```
+
+客户端每 3 秒把**实际绘制结果**回传：`getComputedStyle` 读到的 `fillBg`、`percentColor`、`trackBg`，以及当时渲染的完整 `stages` 列表。
+
+这个接口是为了解决「改了样式但看不到效果」的问题——颜色问题曾连续三轮因为只能靠读代码推断而修错。有了它，颜色和阶段数量都能直接从运行时读事实。
+
+---
+
+## 六、开发与测试
+
+```powershell
+node test/pure.test.mjs        # 34 条：拓扑排序、阶段筛选（含占位符排除）、tqdm 解析、总进度等权、速度、单调性、状态机
+node test/client.smoke.mjs     # 4 条：模块体、双槽位注册、离线文案、文案键 zh/en 对齐
+node test/settings.test.mjs    # 2 条：配置路由端到端
+node test/position.test.mjs    # 7 条：位置锚点、缩放不漂移、越界夹取、圆点配色
+node test/accent.test.mjs      # 5 条：主色校验
+node test/accent-value.test.mjs # 6 条：交给 CSS 的值必须是具体颜色
+node test/color-pipeline.test.mjs # 6 条：静态扫描颜色管线
+node test/verify_boot.mjs      # 启动图一致性
+node test/verify_profile.mjs   # 全 profile factory id 检查
+```
+
+全部零外部依赖，只用 Node 内置模块（`node:fs/promises`、`node:os`、`node:path`）。
+
+---
+
+## 配置
+
+### 图形界面（推荐）
+
+**设置 → ComfyUI 进度条**，和 `预填装`、`通知提醒`、`峰谷` 等插件页并列。
+
+页面上可改：无任务时隐藏、进度条高度、主色（含"跟随主题"）、流光动画、完成后保留时长、ComfyUI 地址。**改完立即生效**，不需要重启，也不需要刷新页面。
+
+保存位置：`%USERPROFILE%\.dsh\comfy-progress\config.json`（仅保存你改过的字段）。页面底部「恢复默认」会清空该文件并回到 patch 里的值。
+
+### 文件配置（启动默认值）
+
+`cordis.patch.yml` 里的 `config` 全部可选，是**启动默认值**；界面里改过的字段会覆盖它。由 `index.js` 自行校验并夹取：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `baseUrl` | `http://127.0.0.1:8188` | ComfyUI 地址；端口变了改这里 |
+| `pollMs` | `500` | 运行中的轮询间隔（200–10000） |
+| `idlePollMs` | `2000` | 空闲时的轮询间隔（500–60000） |
+| `offlineMaxMs` | `3000` | 离线退避上限 |
+| `requestTimeoutMs` | `1500` | 单次请求超时 |
+| `hideWhenIdle` | `false` | 空闲/离线时是否隐藏整条进度条 |
+| `showFinishedMs` | `8000` | 完成后保留结果的毫秒数，`0` = 立即回空闲 |
+| `accentColor` | `''` | 留空 = 跟随主题（发送按钮同一个蓝）；填 `#RRGGBB` 可钉死 |
+| `barHeight` | `6` | 进度条高度（3–16 px） |
+| `showSheen` | `true` | 运行中是否显示流光 |
+
+> 位置**不在配置里**：进度条可直接拖动，见下方「位置：拖动」。
+
+本包**故意不导出 `Config`**：它以 junction 方式安装，Node 会从工作区真实路径解析 import，profile 的 `node_modules` 里没有 `@deepseek-ai/schemastery`。因此配置校验写在 `index.js` 里，行为等价。
+
+### 设置接口
+
+```
+GET /comfy-progress/api/config                  → { ok, effective, defaults, saved }
+GET /comfy-progress/api/config?set=<json>       → 校验、落盘、立即生效
+GET /comfy-progress/api/config?reset=1          → 清空界面改过的字段
+```
+
+**三个都是 GET，这是被迫的**：这个桌面壳会在请求到达路由之前，把所有非 GET/HEAD 交给未占用路径的请求直接回 405（实测向 `/comfy-progress/api/snapshot` 发 POST 得到 405）。所以参数走 query string。`chicheng-peak` 的源码里记了同一条约束。
+
+---
+
+## 视觉与位置
+
+位置：**帧级浮层**（`shell.overlay`），固定定位、可拖动，不属于任何列。
+
+> 0.2.1 及更早用的是 `conversation.input.dock`（输入框上方条带）。0.2.2 把 composer 改成可拖动容器后，那里的 `position: fixed` 会相对容器定位，导致进度条跟着输入框跑且拖不到窗口上方。改用 `shell.overlay` 后正常。
+
+形态：**单行常显**，所有字段都摆在明面上。
+
+```
+● 采样  ▮▮▮▮▮▮░░░  48%   耗时 1:12 · 24/50 · 2.31 秒/步 · 剩余 0:59 · 总 41%
+```
+
+**为什么没有阶段计数（`3/4` 这种）**：曾经做过，但那个分母不可信。桥接层会为**每个执行过的节点**上报，而 MOSS 任务的图在运行中会变化（加载器、编码、guidance、解码、保存陆续出现），所以总数会从 4 跳到 5。任何基于它的 `n/m` 都是错的。
+
+现在左侧只显示**当前阶段名**（采样 / VAE 解码），右侧显示**总耗时**——这是唯一不会错的信息。
+
+- 主色 = `--dsw-alias-brand-primary` 的解析值（发送按钮同一个 token），浅色/深色主题自动跟随。
+- 条高 5px、全圆角、渐变填充 + 斜向流光（仅运行中）+ 品牌色光晕；宽度过渡 320ms。
+- 阶段无总量时切成不确定态滑动条，不编造百分比。
+- 数字用 `tabular-nums`，跳动不抖。
+- `prefers-reduced-motion: reduce` 时关闭流光与过渡。
+
+### 状态圆点
+
+左侧小圆点用交通灯语义，与进度条本体颜色**故意分离**：
+
+| 状态 | 颜色 | token |
+|---|---|---|
+| 正在跑图（轮询正常） | 绿 | `--dsw-alias-state-success-primary` |
+| 已连接但空闲 / 排队 / 刚完成 | 黄 | `--dsw-alias-state-warn-primary` |
+| 连不上 ComfyUI | 灰 | `--dsw-alias-state-idle-primary` |
+| 失败 / 中断 | 红 | `--dsw-alias-state-error-primary` |
+
+**状态还是 `running` 但轮询失败**时显示黄而不是绿——此时页面已无法确认进度真的在推进，报绿等于撒谎。
+
+### 黑色进度条事故（已修）
+
+**现象**：进度条填充是黑的，只有流光经过的地方才发白；百分比数字也是黑的。但左侧圆点颜色正常。
+
+**根因**：`--cfp-accent` 这个变量的值是另一个 `var()` 字符串，展开后变成三层嵌套：
+
+```css
+color-mix(in srgb, var(--cfp-accent, #…) …, #fff)
+→ color-mix(in srgb, var(--dsw-alias-brand-primary, #…) …, #fff)
+```
+
+只要任意一层解析不到，整条 `background` 声明作废，浏览器把「无背景」画成黑色——只留下独立的白色扫光可见。圆点用的是另一个变量，所以没坏。
+
+**修法**：颜色改为**内联字面量**，不读主题、不用 `var()`、不用 `color-mix()`。内联样式没有"替换失败"这个环节。
+
+| 位置 | 改动 |
+|---|---|
+| `client.js` 填充/百分比 | 改为内联 `background` / `color`，值是 `#4d6bfe` 等字面量 |
+| `client.js` CSS（14 处） | 兜底从嵌套 `var()` 改为字面量十六进制 |
+| `index.js` `normalizeAccent()` | 只接受合法 `#rrggbb`，纯 `#000000` 一律拒绝 |
+
+> 教训：CSS 变量的 fallback 不要用另一个 `var()`。兜底必须是一个**一定解析得出**的值。
+
+### 位置：拖动
+
+进度条是 `position: fixed` 的浮动元素，**直接拖着走**即可。
+
+- **锁定**：右侧有一个图钉按钮。锁定后拖不动，也不会误碰。
+- **记住位置**：存 `localStorage` 的 `dsh-comfy-progress:position`，下次打开 DSH 回到原处。
+- **切页面不动**：切到子智能体页 / 新会话页时，进度条**保持原位**。只有窗口真正改变大小时才按比例重算。
+- **不会被顶栏挡住**：纵向有安全边界（`TOP_SAFE_INSET = 44px`），永远不会跑到标题栏下面而变得点不到。
+- **不越界**：位置被夹在视口内（留 4px 边距）。
+- **重置**：设置 → ComfyUI 进度条 → 位置 → 「重置进度条位置」。
+
+#### 曾经的两个 bug（已修）
+
+**① 切页面时跑到最顶上、无法交互**
+
+旧版把位置锚定在**对话列容器**上：
+
+```js
+anchor = { dx: chipX - columnLeft, dy: chipY - columnTop, refW, refH }
+```
+
+切到子智能体页或新会话页时，整个布局树被替换，量到的「列」不是同一个盒子，于是按新参考框重新投影，位置就跑掉了。同时又有一个 `ResizeObserver` 盯着 dock 容器——**任何路由切换都会触发它**，把芯片再次重投影。
+
+更遭的是算出来的 `y` 可能落到标题栏下面。芯片是 `position: fixed`，虽然画出来了，但点击会被标题栏接走，所以表现为「看得到、点不动」。
+
+**修法**：
+
+| 改动 | 说明 |
+|---|---|
+| 锚点改为**视口比例** `{vw, vh, nx, ny}` | 用户拖放的位置本来就属于窗口这个坐标系 |
+| 删掉 `measureRefBox()` 和 dock 的 `ResizeObserver` | 不再随路由切换重新投影 |
+| 只在 `window.resize` 时按比例换算 | 窗口真变了才移动 |
+| 新增 `TOP_SAFE_INSET = 44px` 下边界 | 永远不进入标题栏遮挡区 |
+| `z-index` 提到 `2147483000` | 保证在自己绘制的位置上就是最上层 |
+
+**② 缩放窗口后位置漂移**
+
+输入框是居中 + 固定最大宽度的，所以用「列相对」锚点在纯窗口缩放时也会算错。改为视口比例后，缩放时按同一比例投影，相对位置保持一致。
+
+---
+
+## 为什么需要后两个检查
+
+2026-11-26 的一次重启崩机，根因是 `client.js` 里写成了：
+
+```js
+window.__ModuleLoader__.load({ id: 'dsh-comfy-progress', ... })  // 错
+```
+
+包名是 `@local/dsh-comfy-progress`。加载器按**包名**查工厂表，查不到就重新执行 bundle，第二次撞上重复注册 → `web boot: 1 entry did not activate` → 整个 Web UI 拒绝启动。
+
+两个脚本把这类错误变成自动化检查：
+
+- `verify_boot.mjs`：模拟 Loader，验证每个 entry 都能按包名解析、无重复工厂；
+- `verify_profile.mjs`：扫描整个 profile，验证每个 client bundle 的 `factory id === package name`。
+
+改 `client.js` 前先跑这两个。
+
+---
+
+## 已知边界
+
+- 只读取进度，**不控制** ComfyUI（不提交、不取消）。
+- 阶段判定依赖 ComfyUI 的进度上报行为；跨大版本可能需要调整白名单。
+- 日志降级路径的"每步秒数"来自 tqdm 输出，精度低于桥接。
+- 位置存在浏览器 `localStorage`，换浏览器/清缓存会重置。
+
+---
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。
+
+## 贡献
+
+1. Fork → 建分支 → 改动
+2. **改 `client.js` 前先跑** `node test/verify_boot.mjs` 和 `node test/verify_profile.mjs`
+3. 提交 PR 前跑完整测试套件（见「开发与测试」）
+4. 说明改动动机；如果是修 bug，附上复现步骤

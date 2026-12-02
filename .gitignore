@@ -1,0 +1,20 @@
+# Build artifacts
+*.zip
+*.tgz
+
+# Dependencies (this package has none, but keep the guard)
+node_modules/
+
+# Test output
+test/out/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local probe scripts and scratch notes — one-off helpers that reference
+# machine-specific paths and must never be committed.
+test/_*
+*.local.json
