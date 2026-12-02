@@ -1,0 +1,128 @@
+name: Release
+
+# Builds an installable zip and attaches it to a GitHub Release.
+#
+# Triggered by pushing a version tag:
+#   git tag v0.1.1
+#   git push origin v0.1.1
+#
+# Packaging is delegated to `npm pack`, which reads `package.json#files`
+# natively — the archive therefore always matches what the package declares, and
+# there is no hand-written glob expansion to get wrong.
+#
+# To exercise the steps without releasing, run the workflow manually
+# (Actions -> Release -> Run workflow): the zip is uploaded as a build artifact
+# instead of creating a Release.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # required to create the Release and upload its asset
+
+jobs:
+  release:
+    name: Package and release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # A broken tag must never produce a downloadable archive.
+      - name: Test before packaging
+        run: |
+          set -e
+          node --check index.js
+          node --check client.js
+          node --check lib/pure.js
+          node test/pure.test.mjs
+          node test/client.smoke.mjs
+          node test/position.test.mjs
+          node test/color-pipeline.test.mjs
+          node test/accent.test.mjs
+          node test/accent-value.test.mjs
+          node test/settings.test.mjs
+
+      - name: Read version
+        id: meta
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      # `npm pack` honours package.json#files, so test/ and .github/ are excluded
+      # automatically and the declared runtime layout (lib/, locale/,
+      # comfyui-node/) is preserved. --pack-destination keeps the tarball out of
+      # the repo root.
+      - name: Pack with npm (honours package.json#files)
+        id: pack
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          npm pack --pack-destination dist
+          TARBALL=$(ls dist/*.tgz)
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "--- tarball contents ---"
+          tar -tzf "$TARBALL" | sort
+
+      # Users install from a directory or a zip, so the tarball is unpacked and
+      # re-zipped with a single top-level folder. The folder name matches what
+      # `git clone` would produce, so install instructions stay identical.
+      - name: Repack as an installable zip
+        id: zip
+        run: |
+          set -euo pipefail
+          mkdir -p stage
+          tar -xzf "${{ steps.pack.outputs.tarball }}" -C stage
+          mv stage/package stage/dsh-comfy-progress
+          cd stage
+          ZIP="dsh-comfy-progress-${{ steps.meta.outputs.version }}.zip"
+          zip -qr "../$ZIP" dsh-comfy-progress
+          cd ..
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "--- zip contents ---"
+          unzip -l "$ZIP"
+
+      - name: Verify the zip unpacks into a usable plugin
+        run: |
+          set -euo pipefail
+          mkdir -p verify
+          unzip -q "${{ steps.zip.outputs.zip }}" -d verify
+          P="verify/dsh-comfy-progress"
+          test -f "$P/package.json"   || { echo "package.json missing"; exit 1; }
+          test -f "$P/index.js"       || { echo "index.js missing"; exit 1; }
+          test -f "$P/client.js"      || { echo "client.js missing"; exit 1; }
+          test -f "$P/lib/pure.js"    || { echo "lib/pure.js missing"; exit 1; }
+          test -f "$P/locale/zh.json" || { echo "locale/zh.json missing"; exit 1; }
+          test -f "$P/comfyui-node/dsh_progress_bridge/__init__.py" \
+            || { echo "bridge node missing"; exit 1; }
+          test -d "$P/test"           && { echo "test/ should not ship"; exit 1; }
+          node --check "$P/index.js"
+          node --check "$P/client.js"
+          echo "zip verified: version $(node -p "require('./verify/dsh-comfy-progress/package.json').version")"
+
+      # Manual runs stop here: downloadable from the run page, no Release.
+      - name: Upload as build artifact (manual runs only)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-comfy-progress-${{ steps.meta.outputs.version }}
+          path: ${{ steps.zip.outputs.zip }}
+          retention-days: 14
+
+      - name: Create the Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.zip.outputs.zip }}
+          generate_release_notes: true
+          # Everything below 1.0.0 is a pre-release: the plugin tracks DSH slot
+          # structure, which is itself still 0.2.x-rc. Flip this to false once a
+          # stable 1.x exists.
+          prerelease: true
