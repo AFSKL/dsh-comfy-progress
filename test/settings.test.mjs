@@ -54,13 +54,19 @@ test('settings route: defaults merge, save, reload, reset', async () => {
     throw new Error('offline in test');
   };
 
+  // Declared OUTSIDE the try block on purpose. A `const server` inside `try` is
+  // block-scoped and invisible to `finally`, so the cleanup threw
+  // ReferenceError and the listener was never closed — which leaked a live
+  // server into the process and made the test hang after its assertions passed.
+  let server = null;
+
   try {
-    mod.apply(ctx, { dockInsetPx: 42, barHeight: 8 });
+    mod.apply(ctx, { barHeight: 8 });
 
     const route = web.routes.get('exact:/comfy-progress/api/config');
     assert.ok(route, 'config route registered');
 
-    const server = createServer((req, res) => route.handler(req, res));
+    server = createServer((req, res) => route.handler(req, res));
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address();
     const base = `http://127.0.0.1:${port}`;
@@ -71,23 +77,25 @@ test('settings route: defaults merge, save, reload, reset', async () => {
     };
 
     // 1. Startup defaults come from the patch config.
+    // (The patch no longer carries a position field — the chip is placed by
+    // dragging and the position lives in localStorage, not in Host config.)
     let r = await call('/comfy-progress/api/config');
     assert.equal(r.status, 200);
     assert.equal(r.body.ok, true);
-    assert.equal(r.body.effective.dockInsetPx, 42, 'patch value is the starting point');
-    assert.equal(r.body.effective.barHeight, 8);
+    assert.equal(r.body.effective.barHeight, 8, 'patch value is the starting point');
+    assert.equal(r.body.effective.showSheen, true, 'untouched patch value is present');
 
     // 2. Save one field over GET.
-    r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ dockInsetPx: 12 })));
+    r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ barHeight: 12 })));
     assert.equal(r.status, 200);
-    assert.equal(r.body.effective.dockInsetPx, 12, 'saved value wins');
-    assert.equal(r.body.effective.barHeight, 8, 'untouched field keeps the patch value');
+    assert.equal(r.body.effective.barHeight, 12, 'saved value wins');
+    assert.equal(r.body.effective.showSheen, true, 'untouched field keeps the patch value');
 
     // 3. It reached the disk, in the plugin's own data dir.
     const file = join(DATA_ROOT, 'comfy-progress', 'config.json');
     assert.ok(existsSync(file), 'config file written');
     const onDisk = JSON.parse(readFileSync(file, 'utf8'));
-    assert.equal(onDisk.dockInsetPx, 12);
+    assert.equal(onDisk.barHeight, 12);
 
     // 4. An unknown key is ignored rather than persisted.
     r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ nonsense: true, barHeight: 5 })));
@@ -104,8 +112,7 @@ test('settings route: defaults merge, save, reload, reset', async () => {
     // 6. Reset drops the overrides and returns to the patch values.
     r = await call('/comfy-progress/api/config?reset=1');
     assert.equal(r.status, 200);
-    assert.equal(r.body.effective.dockInsetPx, 42, 'reset restores the patch value');
-    assert.equal(r.body.effective.barHeight, 8);
+    assert.equal(r.body.effective.barHeight, 8, 'reset restores the patch value');
 
     // 7. Out-of-range input is clamped, not stored raw.
     r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ barHeight: 999 })));
@@ -115,10 +122,18 @@ test('settings route: defaults merge, save, reload, reset', async () => {
     //    so the route must reject it too rather than half-implement it.
     r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ barHeight: 7 })));
     assert.equal(r.status, 200);
-
-    await new Promise((resolve) => server.close(resolve));
   } finally {
     globalThis.fetch = realFetch;
+    // Close the listener on BOTH the success and the failure path.
+    //
+    // `close()` alone is not enough: the test's own fetches leave keep-alive
+    // sockets in the agent's pool, and `close()` waits for those to end, so its
+    // callback never fires and the process hangs after the assertions pass.
+    // `closeAllConnections()` (Node 18.2+) drops them first.
+    if (server) {
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
     for (const e of effects) {
       if (typeof e.cleanup === 'function') e.cleanup();
     }

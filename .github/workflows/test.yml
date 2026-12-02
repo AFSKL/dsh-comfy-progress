@@ -1,0 +1,86 @@
+name: Test
+
+# Runs the plugin's test suite on every push and pull request.
+#
+# These tests are pure Node — no browser, no ComfyUI, no network — so the job
+# needs nothing beyond a Node runtime.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is the primary target (DSH Desktop ships on Windows), Linux
+        # guards the portable code paths. 20 is the declared engines floor.
+        os: [ubuntu-latest, windows-latest]
+        node: [20, 22]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Check syntax
+        shell: bash
+        run: |
+          node --check index.js
+          node --check client.js
+          node --check lib/pure.js
+          for f in test/*.mjs; do node --check "$f"; done
+
+      - name: Validate JSON
+        shell: bash
+        run: |
+          node -e "JSON.parse(require('fs').readFileSync('package.json','utf8'));console.log('package.json ok')"
+          node -e "JSON.parse(require('fs').readFileSync('locale/zh.json','utf8'));console.log('locale/zh.json ok')"
+          node -e "JSON.parse(require('fs').readFileSync('locale/en.json','utf8'));console.log('locale/en.json ok')"
+
+      - name: Core logic
+        run: node test/pure.test.mjs
+
+      - name: Client bundle shape
+        run: node test/client.smoke.mjs
+
+      - name: Position handling
+        run: node test/position.test.mjs
+
+      - name: Colour pipeline
+        run: node test/color-pipeline.test.mjs
+
+      - name: Accent validation
+        run: node test/accent.test.mjs
+
+      - name: Accent value contract
+        run: node test/accent-value.test.mjs
+
+      - name: Settings route
+        run: node test/settings.test.mjs
+
+  # The boot graph and profile scanners inspect a locally installed DSH profile,
+  # which a clean CI runner does not have. They stay a local pre-commit check;
+  # this job documents the reason instead of failing on a missing profile.
+  profile-checks:
+    name: Profile checks (local only)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain
+        run: |
+          echo "verify_boot.mjs and verify_profile.mjs inspect an installed DSH profile."
+          echo "Run them locally before touching client.js:"
+          echo "  node test/verify_boot.mjs"
+          echo "  node test/verify_profile.mjs"

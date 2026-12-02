@@ -35,41 +35,58 @@
 
 ---
 
-## 二、安装（三步）
+## 二、安装
 
-### 第 1 步：放插件本体
+### 方式一：命令行安装
 
-把解压出来的 `dsh-comfy-progress` 整个目录放到任意位置（建议与其它本地插件放在一起），然后在 DSH 中用插件管理器安装：
+```bash
+# 1. 克隆到任意位置（建议与其他本地插件放一起）
+git clone https://github.com/AFSKL/dsh-comfy-progress
+
+# 2. 安装（profile 名按你的实际情况改，桌面版一般是 desktop）
+dsh plugin --profile desktop add ./dsh-comfy-progress
+```
+
+也可以在 DSH 对话里直接说：
 
 ```
-plugin_manager install_bundle  target = <该目录的绝对路径>
+plugin_manager install_bundle  target = <克隆下来的目录绝对路径>
 ```
 
-或者手工方式：在 profile 的 `package.json` 的 `dsh.profile.bundles` 数组里加上本包的路径/名称。
+### 方式二：下载 zip 手动装
 
-### 第 2 步：装 ComfyUI 侧的桥接节点（可选，但强烈建议）
+从 [Releases](https://github.com/AFSKL/dsh-comfy-progress/releases) 下载 `dsh-comfy-progress.zip`，解压后把整个目录放到任意位置，然后按方式一的第 2 步安装。
+
+> **为什么不能用 `dsh plugin add dsh-comfy-progress`？**
+> 本包没有发布到 npm（`"private": true`），所以无法按包名从 registry 拉取。必须提供本地路径或 git 仓库地址。
+
+---
+
+## 三、装完还要做两件事
+
+### 第 1 步：装 ComfyUI 侧的桥接节点（可选，但强烈建议）
 
 不装也能用（会降级到解析日志，精度较差）；装了才能拿到**每个节点的精确进度**。
 
-把 `comfyui-node/dsh_progress_bridge/__init__.py` 复制到：
+把仓库里 `comfyui-node/dsh_progress_bridge/` 整个目录复制到：
 
 ```
-<你的ComfyUI>/custom_nodes/dsh_progress_bridge/__init__.py
+<你的ComfyUI>/custom_nodes/dsh_progress_bridge/
 ```
 
-（本压缩包内已附带该文件，在 `comfyui-node/` 目录下。注意要保留目录层级：`custom_nodes/dsh_progress_bridge/__init__.py`。）
+注意保留目录层级：最终应该是 `custom_nodes/dsh_progress_bridge/__init__.py`。
 
 然后重启 ComfyUI。
 
 它是只读的 `GET /dsh/progress` 路由，不注册任何节点、不加前端资源；删掉目录即完全卸载。
 
-### 第 3 步：刷新页面
+### 第 2 步：刷新页面
 
 Client 半边是在**页面加载时**组装的。装好后已打开的页面不会自动出现进度条，**按一次 F5** 即可。之后每次打开都会自动带上。
 
 ---
 
-## 三、装完怎么验证
+## 四、装完怎么验证
 
 ### 1. 进度条出现
 
@@ -101,7 +118,7 @@ http://127.0.0.1:8188/dsh/progress
 
 ---
 
-## 四、常见问题
+## 五、常见问题
 
 **进度条不显示**
 
@@ -134,7 +151,7 @@ ComfyUI 没启动，或端口不是 `8188`。改端口：设置 → ComfyUI 进�
 
 ---
 
-## 五、这个插件做了什么（技术说明）
+## 六、这个插件做了什么（技术说明）
 
 ### 为什么不是直接连 ComfyUI 的 WebSocket
 
@@ -205,7 +222,7 @@ GET /comfy-progress/api/diag?report=<json> → 客户端主动上报
 
 ---
 
-## 六、开发与测试
+## 七、开发与测试
 
 ```powershell
 node test/pure.test.mjs        # 34 条：拓扑排序、阶段筛选（含占位符排除）、tqdm 解析、总进度等权、速度、单调性、状态机
