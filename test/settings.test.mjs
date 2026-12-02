@@ -17,7 +17,7 @@ import { join } from 'node:path';
 
 const DATA_ROOT = mkdtempSync(join(tmpdir(), 'cfp-settings-'));
 
-process.env.runtime_HOME = DATA_ROOT;
+process.env.DSH_HOME = DATA_ROOT;
 
 function makeWebServer() {
   const routes = new Map();

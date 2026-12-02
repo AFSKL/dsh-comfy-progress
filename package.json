@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-comfy-progress",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Persistent ComfyUI generation progress in the Harness composer dock: stage, percent, seconds per step, and ETA.",
+  "description": "Draggable ComfyUI generation progress overlay for DeepSeek Harness: live percent, current stage, seconds per step, ETA, and total elapsed.",
   "keywords": [
     "dsh",
     "deepseek-harness",

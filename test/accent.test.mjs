@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const DATA_ROOT = mkdtempSync(join(tmpdir(), 'cfp-accent-'));
-process.env.runtime_HOME = DATA_ROOT;
+process.env.DSH_HOME = DATA_ROOT;
 
 const realFetch = globalThis.fetch;
 

@@ -20,9 +20,16 @@ export const inject = ['webServer'];
 // Settings written from the UI live here, beside the other profile-scoped data.
 // `cordis.patch.yml` supplies the startup defaults; this file holds only what the
 // user changed, so a patch edit still takes effect for untouched fields.
-const DATA_ROOT = process.env.runtime_HOME
-  ? join(process.env.runtime_HOME, 'comfy-progress')
-  : join(homedir(), '.dsh', 'comfy-progress');
+//
+// `DSH_HOME` is the ecosystem's standard override (chicheng-peak and the rest of
+// the local plugins read it too), so an isolated DSH_HOME — a test instance, a
+// second profile — keeps this plugin's config inside that home instead of writing
+// to the real user's ~/.dsh. An older draft of this file read `runtime_HOME`,
+// which nothing sets; DSH_HOME now wins when both are absent/present respectively.
+const DATA_ROOT = join(
+  process.env.DSH_HOME || join(homedir(), '.dsh'),
+  'comfy-progress',
+);
 const CONFIG_PATH = join(DATA_ROOT, 'config.json');
 
 const DEFAULTS = {
