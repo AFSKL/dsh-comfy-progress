@@ -733,3 +733,62 @@ test('the batch figure keeps climbing across consecutive jobs', () => {
   }
   assert.equal(Math.round(seen[seen.length - 1]), 100, 'the last job completes the batch');
 });
+
+test('four images, one done, the next just starting: total is 25%', () => {
+  // The reported expectation, checked against the real call sequence rather than
+  // the formula on paper. An earlier version dropped the finished count from the
+  // numerator, so the second job started at 0% and then stuck around 11% once
+  // the monotonic lock caught up with the shrinking denominator.
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+
+  t.update({ now: 0, running: { promptId: 'A', prompt: g }, queueDepth: 3,
+    bridge: { prompt_id: 'A', nodes: { 8: { state: 'running', value: 50, max: 50 } } } });
+  const firstDone = t.update({ now: 1000, running: null, queueDepth: 3,
+    job: { status: 'completed', execution_start_time: 0, execution_end_time: 1000 } });
+  assert.equal(Math.round(firstDone.overallPercent), 25, 'one of four done');
+
+  const secondStart = t.update({ now: 2000, running: { promptId: 'B', prompt: g }, queueDepth: 2,
+    bridge: { prompt_id: 'B', nodes: { 8: { state: 'running', value: 0, max: 50 } } } });
+  assert.equal(Math.round(secondStart.overallPercent), 25, 'starting the next keeps 25%, it does not fall back');
+});
+
+test('three images run through to exactly 100%', () => {
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+  const completed = [];
+  const depth = [2, 1, 0];
+
+  for (let i = 0; i < 3; i += 1) {
+    const id = 'j' + i;
+    t.update({ now: i * 100000, running: { promptId: id, prompt: g }, queueDepth: depth[i],
+      bridge: { prompt_id: id, nodes: { 8: { state: 'running', value: 25, max: 50 } } } });
+    const snap = t.update({ now: i * 100000 + 50000, running: null, queueDepth: depth[i],
+      job: { status: 'completed', execution_start_time: i * 100000, execution_end_time: i * 100000 + 50000 } });
+    completed.push(snap.overallPercent);
+  }
+
+  assert.equal(Math.round(completed[0]), 33, 'first of three');
+  assert.equal(Math.round(completed[1]), 67, 'second of three');
+  assert.equal(Math.round(completed[2]), 100, 'third of three');
+});
+
+test('a new batch starts from zero after the previous one ended', () => {
+  // Submit one image, let it finish, then submit two more. The second batch must
+  // not inherit the first batch's finished count.
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+
+  t.update({ now: 0, running: { promptId: 'A', prompt: g }, queueDepth: 0,
+    bridge: { prompt_id: 'A', nodes: { 8: { state: 'running', value: 50, max: 50 } } } });
+  const solo = t.update({ now: 1000, running: null, queueDepth: 0,
+    job: { status: 'completed', execution_start_time: 0, execution_end_time: 1000 } });
+  assert.equal(solo.overallPercent, 100, 'a lone job is the whole batch');
+
+  const fresh = t.update({ now: 2000, running: { promptId: 'B', prompt: g }, queueDepth: 1,
+    bridge: { prompt_id: 'B', nodes: { 8: { state: 'running', value: 0, max: 50 } } } });
+  assert.ok(
+    fresh.overallPercent < 5,
+    `the new batch must start near zero, got ${fresh.overallPercent}`,
+  );
+});
