@@ -277,6 +277,28 @@ test('images are rendered before the prompts', () => {
   assert.ok(!/is rendered after/.test(body));
 });
 
+test('the seed sits between the image and the prompt', () => {
+  // The seed belongs with "what produced this", so it goes directly under the
+  // image rather than after both prompts.
+  const imageAt = SRC.indexOf("key: 'images'");
+  const seedAt = SRC.indexOf("key: 'seed'");
+  const positiveAt = SRC.indexOf("key: 'positive'");
+  assert.ok(imageAt > 0 && seedAt > 0 && positiveAt > 0, 'all three sections exist');
+  assert.ok(seedAt > imageAt, 'the seed follows the image');
+  assert.ok(seedAt < positiveAt, 'and precedes the positive prompt');
+});
+
+test('the seed row is a distinct, readable surface', () => {
+  const row = CSS.slice(CSS.indexOf('.cfp-seedRow{'), CSS.indexOf('.cfp-seedRow{') + 400);
+  assert.ok(/display:flex/.test(row), 'label and value sit on one line');
+  // Monospace + tabular figures: a seed is a number to compare and copy, and
+  // proportional digits make two seeds look different at a glance.
+  const value = CSS.slice(CSS.indexOf('.cfp-seedValue{'), CSS.indexOf('.cfp-seedValue{') + 400);
+  assert.ok(/mono/.test(value), 'the value is monospaced');
+  assert.ok(/tabular-nums/.test(value), 'digits align');
+  assert.ok(/user-select:all/.test(value), 'one click selects the whole seed');
+});
+
 // --- surface tokens ----------------------------------------------------------
 //
 // This DSH build defines the two layer tokens and the overlay token with values

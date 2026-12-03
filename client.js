@@ -114,6 +114,8 @@ window.__ModuleLoader__.load({
       'task.duration': '耗时 {time}',
       'task.positive': '正向提示词',
       'task.negative': '负向提示词',
+      'task.seed': '种子',
+      'task.seedCopy': '复制种子',
       'task.images': '成品图 · {n} 张',
       'task.imagesOne': '成品图',
       'task.noImages': '这个任务没有成品图',
@@ -219,6 +221,8 @@ window.__ModuleLoader__.load({
       'task.duration': 'took {time}',
       'task.positive': 'Positive prompt',
       'task.negative': 'Negative prompt',
+      'task.seed': 'Seed',
+      'task.seedCopy': 'Copy seed',
       'task.images': 'Images · {n}',
       'task.imagesOne': 'Image',
       'task.noImages': 'This task produced no images',
@@ -508,6 +512,20 @@ window.__ModuleLoader__.load({
       'font-variant-numeric:tabular-nums}' +
       '.cfp-noImages{padding:14px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;' +
       'text-align:center;color:var(--dsw-alias-label-tertiary);font-size:11.5px}' +
+      // The seed sits on its own line right under the image, where it reads as
+      // part of "what produced this" rather than as one more paragraph of prompt.
+      '.cfp-seedRow{display:flex;align-items:center;gap:8px;padding:6px 10px;' +
+      'border:1px solid var(--dsw-alias-border-l1);border-radius:8px;' +
+      'background:var(--dsw-alias-bg-skeleton,rgba(0,0,0,.04))}' +
+      '.cfp-seedLabel{font-size:11px;letter-spacing:.03em;' +
+      'color:var(--dsw-alias-label-tertiary);flex:0 0 auto}' +
+      '.cfp-seedValue{font-family:var(--dsw-font-mono,ui-monospace,monospace);font-size:12.5px;' +
+      'color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;' +
+      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}' +
+      '.cfp-seedCopy{margin-left:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;' +
+      'background:transparent;color:var(--dsw-alias-label-tertiary);font-family:inherit;' +
+      'font-size:10.5px;padding:2px 7px;cursor:pointer;flex:0 0 auto}' +
+      '.cfp-seedCopy:hover{color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +
       '.cfp-modalNote{padding:10px 0 0;color:var(--dsw-alias-label-tertiary);' +
       'font-size:11px;line-height:16px}' +
       '@media (max-width:900px){.cfp-label{display:none}.cfp-meta{display:none}}' +
@@ -1431,6 +1449,25 @@ window.__ModuleLoader__.load({
               h('div', { className: 'cfp-noImages' }, t('task.noImages'))
             ));
           }
+        }
+
+        // The seed, when the graph names one. Placed here — under the image and
+        // above the prompt — because it belongs with "what produced this": it is
+        // the one value needed to reproduce the render.
+        //
+        // A graph with no seed input reports null, and the row is omitted rather
+        // than showing "0", which is a real seed and would be a lie.
+        if (task.seed !== null && task.seed !== undefined) {
+          body.push(h('div', { className: 'cfp-sec', key: 'seed' },
+            h('div', { className: 'cfp-seedRow' },
+              h('span', { className: 'cfp-seedLabel' }, t('task.seed')),
+              h('span', { className: 'cfp-seedValue', title: String(task.seed) }, String(task.seed)),
+              h('button', {
+                className: 'cfp-seedCopy', type: 'button',
+                onClick: function () { onCopy(String(task.seed)); },
+              }, copyNote || t('task.seedCopy'))
+            )
+          ));
         }
 
         if (task.positive) {

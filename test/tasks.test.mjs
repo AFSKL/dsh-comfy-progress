@@ -21,6 +21,7 @@ import {
   extractPrompts,
   findSamplerId,
   resolvePromptLink,
+  findSeed,
   normalizeQueueEntries,
   numberRounds,
   ARRIVAL_GAP_MS,
@@ -479,4 +480,84 @@ test('a garbage historyLimit falls back, a negative one clamps to zero', () => {
   // Host: -5 means 0 ("show no history"), not "use the default".
   assert.equal(snapshotQueue({ running: [], pending: [], finished, historyLimit: -5 }).length, 0);
   assert.equal(snapshotQueue({ running: [], pending: [], finished, historyLimit: 9999 }).length, 1);
+});
+
+// ------------------------------------------------------------------- seed
+//
+// The seed is the one value needed to reproduce a render, so it is shown in the
+// dialog. ComfyUI does not use one name for it: KSampler has `seed`,
+// KSamplerAdvanced has `noise_seed`.
+
+test('the seed comes from the sampler', () => {
+  const seed = findSeed(makePrompt());
+  assert.ok(seed, 'a KSampler graph has a seed');
+  assert.equal(seed.value, 12345);
+  assert.equal(seed.key, 'seed');
+  assert.equal(seed.nodeId, '3', 'reported against the node that holds it');
+});
+
+test('noise_seed is recognised on graphs that use it', () => {
+  // KSamplerAdvanced names the same thing `noise_seed`.
+  const prompt = makePrompt();
+  delete prompt['3'].inputs.seed;
+  prompt['3'].inputs.noise_seed = 987654321;
+  const seed = findSeed(prompt);
+  assert.ok(seed);
+  assert.equal(seed.value, 987654321);
+  assert.equal(seed.key, 'noise_seed');
+});
+
+test('seed 0 is a real seed, not a missing value', () => {
+  // Fixed-seed runs legitimately use 0. Treating it as absent would hide the
+  // number exactly when someone wants to reproduce it.
+  const prompt = makePrompt();
+  prompt['3'].inputs.seed = 0;
+  const seed = findSeed(prompt);
+  assert.ok(seed, 'seed 0 must be reported');
+  assert.equal(seed.value, 0);
+});
+
+test('a graph without a seed reports none, not zero', () => {
+  const prompt = makePrompt();
+  delete prompt['3'].inputs.seed;
+  assert.equal(findSeed(prompt), null);
+
+  // And summarizeTask carries that through as null rather than 0.
+  const summary = summarizeTask({ id: 'x', prompt });
+  assert.equal(summary.seed, null);
+});
+
+test('a 64-bit seed is shown exactly as stored', () => {
+  // ComfyUI allows seeds up to 2^64-1, beyond Number.MAX_SAFE_INTEGER. Rounding
+  // it would show a number that does not reproduce the image.
+  const prompt = makePrompt();
+  prompt['3'].inputs.seed = '18446744073709551615';
+  const seed = findSeed(prompt);
+  assert.equal(seed.value, '18446744073709551615', 'kept as a string, not rounded');
+});
+
+test('a garbage seed is ignored instead of echoed', () => {
+  for (const bad of ['abc', null, undefined, {}, [], NaN, Infinity]) {
+    const prompt = makePrompt();
+    prompt['3'].inputs.seed = bad;
+    assert.equal(findSeed(prompt), null, `seed ${JSON.stringify(bad)} must not be shown`);
+  }
+});
+
+test('with several samplers the first in run order wins', () => {
+  // A hi-res-fix graph has two samplers. The first one is the seed the render is
+  // identified by.
+  const prompt = makePrompt();
+  prompt['10'] = {
+    class_type: 'KSampler',
+    inputs: { seed: 222, positive: ['6', 0], negative: ['7', 0], latent_image: ['3', 0] },
+  };
+  const seed = findSeed(prompt);
+  assert.equal(seed.value, 12345, 'the earlier sampler (node 3) is reported');
+});
+
+test('summarizeTask exposes the seed for the dialog', () => {
+  const summary = summarizeTask({ id: 'x', prompt: makePrompt() });
+  assert.equal(summary.seed, 12345);
+  assert.equal(summary.seedNode, '3');
 });
