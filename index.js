@@ -12,7 +12,8 @@
 import { ComfyProgressTracker, parseTqdmDump } from './lib/pure.js';
 import {
   normalizeQueueEntries,
-  groupIntoRounds,
+  numberRounds,
+  ARRIVAL_GAP_MS,
   summarizeTask,
   extractImages,
   imageAt,
@@ -258,6 +259,24 @@ export function apply(ctx, config) {
   const lastSeenState = new Map();
   /** promptId -> prompt graph, captured while it was still queued. */
   const promptByPromptId = new Map();
+  /** promptId -> round number, assigned on arrival and never revised. */
+  const roundByPromptId = new Map();
+
+  // ------------------------------------------------------------ round tracking
+  //
+  // A "round" is one batch the user submitted. It is NOT inferred from elapsed
+  // time: a fast GPU lets someone submit the next batch sooner, and a queue that
+  // never drains makes two batches temporally adjacent, so any time threshold
+  // has counter-examples.
+  //
+  // The reliable signal is one this poller can see directly: did the queue go
+  // empty before these tasks arrived? A queue that was empty and now has three
+  // ids has simply started a new batch — that is an observation, and GPU speed
+  // cannot change it. Two batches submitted while the first is still running
+  // never empty the queue, so they fall back to ARRIVAL_GAP_MS below.
+  let currentRound = 0;
+  let lastArrivalAt = 0;
+  let queueWasEmptySince = true;
 
   const TERMINAL_STATES = new Set(['finished', 'failed', 'cancelled']);
 
@@ -403,6 +422,9 @@ export function apply(ctx, config) {
           id,
           state,
           status,
+          // The round was decided at arrival, not here: by the time a task
+          // finishes the queue has moved on and the evidence is gone.
+          roundIndex: roundByPromptId.get(id) || currentRound || 1,
           durationMs: startedAt !== null && finishedAt !== null ? Math.round(finishedAt - startedAt) : null,
           startedAt,
           finishedAt,
@@ -413,6 +435,7 @@ export function apply(ctx, config) {
           prompt: promptByPromptId.get(id) || null,
         };
         promptByPromptId.delete(id);
+        roundByPromptId.delete(id);
 
         // Replace an earlier row for the same id (a task that was cancelled and
         // re-submitted keeps one entry, the newest).
@@ -505,10 +528,11 @@ export function apply(ctx, config) {
       }
     }
     if (cfg.historyCount > 0 && historyState.rows.length) {
-      // Number the rounds first, then present newest-first: the user wants the
-      // task that just finished at the top, but `#2.1` must still mean "first
-      // task of the second batch" wherever it is shown.
-      const numbered = groupIntoRounds(historyState.rows);
+      // Positions within each round come from execution order; the round itself
+      // was decided when the task arrived. Present newest-first because the
+      // thing that just finished is what the user is looking for, but `#2.1`
+      // keeps meaning "first task of the second batch" wherever it appears.
+      const numbered = numberRounds(historyState.rows);
       for (let i = numbered.length - 1; i >= 0; i -= 1) {
         const job = numbered[i];
         if (!job || !job.id) continue;
@@ -558,13 +582,40 @@ export function apply(ctx, config) {
       // A queued task's graph is only available from `/queue`; once the task
       // finishes ComfyUI keeps it, but capturing it here means the panel never
       // has to ask twice.
+      //
+      // Round assignment happens here, at arrival, because that is the only
+      // moment the queue's own emptiness is meaningful.
+      const arrived = [];
       for (const row of board.running) {
         lastSeenState.set(row.id, 'running');
         if (row.prompt && !promptByPromptId.has(row.id)) promptByPromptId.set(row.id, row.prompt);
+        if (!roundByPromptId.has(row.id)) arrived.push(row.id);
       }
       for (const row of board.pending) {
         lastSeenState.set(row.id, 'pending');
         if (row.prompt && !promptByPromptId.has(row.id)) promptByPromptId.set(row.id, row.prompt);
+        if (!roundByPromptId.has(row.id)) arrived.push(row.id);
+      }
+
+      const liveCount = board.running.length + board.pending.length;
+      const now = Date.now();
+
+      if (!arrived.length) {
+        // Nothing new. Note whether the queue is empty: that is the fact the
+        // next arrival will be judged against.
+        if (liveCount === 0) queueWasEmptySince = true;
+      } else {
+        // A batch starts when the queue was empty just before it, or when the
+        // queue never drained but this arrival is clearly separated in time from
+        // the previous one. Assign the whole arrival group one round so a
+        // multi-prompt batch is never split.
+        const startsRound = queueWasEmptySince || (now - lastArrivalAt) > ARRIVAL_GAP_MS;
+        if (startsRound || currentRound === 0) {
+          currentRound += 1;
+        }
+        for (const id of arrived) roundByPromptId.set(id, currentRound);
+        lastArrivalAt = now;
+        queueWasEmptySince = false;
       }
 
       let bridge = null;

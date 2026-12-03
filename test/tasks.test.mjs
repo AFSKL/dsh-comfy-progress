@@ -22,13 +22,13 @@ import {
   findSamplerId,
   resolvePromptLink,
   normalizeQueueEntries,
-  groupIntoRounds,
+  numberRounds,
+  ARRIVAL_GAP_MS,
   extractImages,
   imageAt,
   summarizeTask,
   snapshotQueue,
   MAX_PENDING_ROWS,
-  BATCH_GAP_MS,
 } from '../lib/tasks.js';
 
 // --------------------------------------------------------------- fixtures
@@ -255,19 +255,19 @@ test('a runaway pending queue is capped', () => {
 
 // ------------------------------------------------------------ /api/jobs
 
-// ---------------------------------------------------------- round grouping
+// ---------------------------------------------------------- round numbering
+//
+// The round itself is decided by the Host from observation (queue emptied, or a
+// long gap between arrivals), not here. `numberRounds` only turns arriving rows
+// into display-ready ones: it keeps each row's assigned round and numbers the
+// positions inside it by execution order.
 
-/**
- * Rounds are inferred from submission time. Live data separates them by three
- * orders of magnitude: prompts submitted together land 300-500 ms apart, while
- * separate batches are minutes apart.
- */
-function roundRow(id, createdAt, startedAt) {
+function roundRow(id, roundIndex, startedAt) {
   return {
     id,
     state: 'finished',
     status: 'completed',
-    createdAt,
+    roundIndex,
     startedAt,
     finishedAt: startedAt === null ? null : startedAt + 1000,
     durationMs: 1000,
@@ -276,94 +276,80 @@ function roundRow(id, createdAt, startedAt) {
   };
 }
 
-test('a batch submitted together becomes one round', () => {
-  // Three prompts submitted within a second, then two more twenty minutes
-  // later: the user calls that "two rounds".
-  const rows = groupIntoRounds([
-    roundRow('a1', 1000, 5000),
-    roundRow('a2', 1300, 6000),
-    roundRow('a3', 1600, 7000),
-    roundRow('b1', 1000 + 1_200_000, 1_210_000),
-    roundRow('b2', 1300 + 1_200_000, 1_220_000),
-  ]);
-  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
-  assert.equal(byId.a1.roundIndex, 1);
-  assert.equal(byId.a2.roundIndex, 1);
-  assert.equal(byId.a3.roundIndex, 1);
-  assert.equal(byId.b1.roundIndex, 2);
-  assert.equal(byId.b2.roundIndex, 2);
-});
-
 test('positions within a round follow execution order', () => {
-  // Submission order and execution order are the same for a batch, but the
-  // number must reflect the run: "#2.1 ran before #2.2".
-  const rows = groupIntoRounds([
-    roundRow('x', 1000, 9000),
-    roundRow('y', 1300, 5000),
-    roundRow('z', 1600, 7000),
+  // ComfyUI drains the queue by priority, so a batch does not necessarily run in
+  // the order it was submitted. The number must follow the run: "#2.1 ran before
+  // #2.2" is only true if it is assigned from execution order.
+  const rows = numberRounds([
+    roundRow('x', 2, 9000),
+    roundRow('y', 2, 5000),
+    roundRow('z', 2, 7000),
   ]);
   const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
   assert.equal(byId.y.roundPos, 1, 'y ran first, so it is position 1');
   assert.equal(byId.z.roundPos, 2);
   assert.equal(byId.x.roundPos, 3);
-  assert.equal(byId.y.runIndex, 1, 'runIndex is the flat counter within the round');
+  assert.equal(byId.y.runIndex, 1, 'runIndex mirrors roundPos');
 });
 
-test('a gap just under the threshold stays in the same round', () => {
-  const gap = BATCH_GAP_MS - 1000;
-  const rows = groupIntoRounds([
-    roundRow('a', 1000, 5000),
-    roundRow('b', 1000 + gap, 200000),
+test('positions restart in every round', () => {
+  const rows = numberRounds([
+    roundRow('a1', 1, 5000),
+    roundRow('a2', 1, 6000),
+    roundRow('b1', 2, 7000),
+    roundRow('b2', 2, 8000),
   ]);
   const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
-  assert.equal(byId.a.roundIndex, 1);
-  assert.equal(byId.b.roundIndex, 1);
+  assert.equal(byId.a1.roundIndex, 1);
+  assert.equal(byId.a1.roundPos, 1);
+  assert.equal(byId.a2.roundPos, 2);
+  assert.equal(byId.b1.roundIndex, 2);
+  assert.equal(byId.b1.roundPos, 1, 'the second round numbers from 1 again');
+  assert.equal(byId.b2.roundPos, 2);
 });
 
-test('a gap just over the threshold starts a new round', () => {
-  const gap = BATCH_GAP_MS + 1000;
-  const rows = groupIntoRounds([
-    roundRow('a', 1000, 5000),
-    roundRow('b', 1000 + gap, 200000),
+test('the assigned round is preserved, not recomputed', () => {
+  // A fast machine can finish round 1 and submit round 2 within seconds. If this
+  // function re-derived rounds from timestamps it would merge them; it must not.
+  const rows = numberRounds([
+    roundRow('a1', 1, 1000),
+    roundRow('b1', 2, 1100),
   ]);
   const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
-  assert.equal(byId.a.roundIndex, 1);
-  assert.equal(byId.b.roundIndex, 2);
+  assert.equal(byId.a1.roundIndex, 1);
+  assert.equal(byId.b1.roundIndex, 2, 'the gap is 100ms, but the rounds stay distinct');
 });
 
-test('a row without any timestamp gets its own round', () => {
-  // Without a time there is no evidence it belongs with its neighbours, so it
-  // must not be folded into a batch. It also must not SPLIT one: sorting it last
-  // keeps `a` and `b`, which are 300 ms apart, in the same round rather than
-  // making the second half look like a separate batch.
-  const rows = groupIntoRounds([
-    roundRow('a', 1000, 5000),
-    roundRow('orphan', null, null),
-    roundRow('b', 1300, 6000),
+test('a row with no round falls back to round 1', () => {
+  const rows = numberRounds([{ id: 'x', state: 'finished', startedAt: 5000 }]);
+  assert.equal(rows[0].roundIndex, 1);
+  assert.equal(rows[0].roundPos, 1);
+});
+
+test('rows with no execution time still get a stable order', () => {
+  // Two rows with identical timestamps must not swap between renders.
+  const once = numberRounds([
+    roundRow('b', 1, null),
+    roundRow('a', 1, null),
   ]);
-  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
-  assert.equal(byId.a.roundIndex, 1, 'the real batch stays round 1');
-  assert.equal(byId.b.roundIndex, 1, 'and is not split by the untimed row');
-  assert.equal(byId.orphan.roundIndex, 2, 'the untimed row gets its own round');
+  const twice = numberRounds([
+    roundRow('b', 1, null),
+    roundRow('a', 1, null),
+  ]);
+  assert.deepEqual(
+    once.map((r) => [r.id, r.roundPos]),
+    twice.map((r) => [r.id, r.roundPos]),
+    'the same input must number the same way both times',
+  );
+  assert.equal(once.find((r) => r.id === 'a').roundPos, 1, 'ties break by id, so a comes first');
 });
 
 test('an empty list yields an empty list', () => {
-  assert.deepEqual(groupIntoRounds([]), []);
-  assert.deepEqual(groupIntoRounds(null), []);
+  assert.deepEqual(numberRounds([]), []);
+  assert.deepEqual(numberRounds(null), []);
 });
 
-test('round numbering is stable regardless of input order', () => {
-  const base = [
-    roundRow('a1', 1000, 5000),
-    roundRow('a2', 1300, 6000),
-    roundRow('b1', 1_200_000, 1_210_000),
-  ];
-  const forward = groupIntoRounds(base.map((r) => ({ ...r })));
-  const backward = groupIntoRounds(base.slice().reverse().map((r) => ({ ...r })));
-  const pick = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.roundIndex]));
-  assert.deepEqual(pick(forward), pick(backward));
-});
-
+// -------------------------------------------------------------- image grid
 // -------------------------------------------------------------- image grid
 // ---------------------------------------------------------------- images
 

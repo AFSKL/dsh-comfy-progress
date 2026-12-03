@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-comfy-progress",
-  "version": "0.3.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "ComfyUI generation progress and task queue overlay for DeepSeek Harness: live percent, current stage, seconds per step, ETA, elapsed time, plus a dropdown listing running, queued and finished tasks with their prompts and images.",

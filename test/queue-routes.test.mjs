@@ -304,6 +304,146 @@ test('a running task resolves from the poller', async () => {
   });
 });
 
+// --- round assignment --------------------------------------------------------
+//
+// The round is decided by the poller from what it observes, not from a clock:
+// "the queue was empty, then these tasks appeared" is a fact, and GPU speed
+// cannot change it. These tests drive real polls through that transition.
+
+/** Put a batch of prompts into the fake queue and wait until the poller sees them. */
+async function submitBatch(comfy, ids, routes) {
+  comfy.state.pending = ids.map((id, i) => [
+    100 + i,
+    id,
+    makePrompt('prompt ' + id, 'negative ' + id),
+    { create_time: Date.now() },
+    [],
+  ]);
+  // Wait until a snapshot actually reports them as pending. Draining before the
+  // poller has seen them would mean they never "arrived", so the task would
+  // never be recorded as finished either.
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    const res = await call(routes.get('exact:/comfy-progress/api/snapshot'), {
+      url: '/comfy-progress/api/snapshot',
+    });
+    const snap = JSON.parse(res.body);
+    const seen = new Set((snap.queue || []).filter((r) => r.state === 'pending').map((r) => r.id));
+    if (ids.every((id) => seen.has(id))) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error('the poller never saw the submitted batch: ' + ids.join(','));
+}
+
+/** Drain the queue and wait until a snapshot reports it empty. */
+async function drainQueue(comfy, routes) {
+  comfy.state.running = [];
+  comfy.state.pending = [];
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    const res = await call(routes.get('exact:/comfy-progress/api/snapshot'), {
+      url: '/comfy-progress/api/snapshot',
+    });
+    const snap = JSON.parse(res.body);
+    const live = (snap.queue || []).filter((r) => r.state === 'running' || r.state === 'pending');
+    if (!live.length) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error('the poller never saw the queue empty');
+}
+
+/** The finished rows the snapshot currently reports, in display order. */
+async function finishedRows(routes) {
+  const res = await call(routes.get('exact:/comfy-progress/api/snapshot'), {
+    url: '/comfy-progress/api/snapshot',
+  });
+  const snap = JSON.parse(res.body);
+  return snap.queue.filter((row) => row.state !== 'running' && row.state !== 'pending');
+}
+
+/**
+ * Finished rows, waiting until *these specific* ids appear.
+ *
+ * Asserting on a count is wrong here: the plugin keeps history for the whole
+ * process, so rows recorded earlier in the same test are already present.
+ * Waiting for the ids is what makes the round assertions meaningful.
+ */
+async function waitForIds(routes, ids, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  let rows = [];
+  while (Date.now() < deadline) {
+    rows = await finishedRows(routes);
+    const have = new Set(rows.map((row) => row.id));
+    if (ids.every((id) => have.has(id))) return rows;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return rows;
+}
+
+test('a batch that arrives after an empty queue starts a fresh round', async () => {
+  await withPlugin(async (routes, comfy) => {
+    // Seed the fake so these two tasks report a finished job when they leave.
+    for (const id of ['q1a', 'q1b']) {
+      comfy.state.jobs[id] = {
+        id, status: 'completed',
+        execution_start_time: 1_700_000_000_000, execution_end_time: 1_700_000_010_000,
+        outputs: {}, workflow: { prompt: makePrompt('prompt ' + id, 'n'), extra_data: {} },
+      };
+    }
+
+    await drainQueue(comfy, routes);
+    await submitBatch(comfy, ['q1a', 'q1b'], routes);
+    await drainQueue(comfy, routes);
+
+    const rows = await waitForIds(routes, ['q1a', 'q1b']);
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+    assert.ok(byId.q1a, 'the first task is recorded');
+    assert.ok(byId.q1b, 'the second task is recorded');
+    // Both arrived in the same poll, so they share one round. This is the
+    // guarantee that a multi-prompt batch is never split.
+    assert.equal(
+      byId.q1a.roundIndex,
+      byId.q1b.roundIndex,
+      'one batch is one round',
+    );
+    // The absolute number depends on what the fake queue held at boot, so the
+    // assertion is that they are *a* round of their own, not which integer.
+    assert.equal(byId.q1a.roundPos, 1);
+    assert.equal(byId.q1b.roundPos, 2);
+  }, { pollMs: 50, idlePollMs: 50, historyCount: 10 });
+});
+
+test('a second batch after the queue empties gets a later round, however fast it arrives', async () => {
+  // The whole point: a fast machine can submit the next batch seconds later.
+  // Time must not merge them, because the queue emptied in between.
+  await withPlugin(async (routes, comfy) => {
+    for (const id of ['R1', 'R2']) {
+      comfy.state.jobs[id] = {
+        id, status: 'completed',
+        execution_start_time: 1_700_000_000_000, execution_end_time: 1_700_000_010_000,
+        outputs: {}, workflow: { prompt: makePrompt('prompt ' + id, 'n'), extra_data: {} },
+      };
+    }
+
+    await drainQueue(comfy, routes);
+    await submitBatch(comfy, ['R1'], routes);
+    await drainQueue(comfy, routes);
+    // Immediately: no delay at all between the batches.
+    await submitBatch(comfy, ['R2'], routes);
+    await drainQueue(comfy, routes);
+
+    const rows = await waitForIds(routes, ['R1', 'R2']);
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+    assert.ok(byId.R1, 'the first batch is recorded');
+    assert.ok(byId.R2, 'the second batch is recorded');
+    assert.ok(
+      byId.R2.roundIndex > byId.R1.roundIndex,
+      `an emptied queue must separate the rounds (got ${byId.R1.roundIndex} then ${byId.R2.roundIndex}), ` +
+      'not a clock reading',
+    );
+  }, { pollMs: 50, idlePollMs: 50, historyCount: 10 });
+});
+
 test('a finished task is fetched once and then cached', async () => {
   await withPlugin(async (routes, comfy) => {
     const route = routes.get('exact:/comfy-progress/api/task');
@@ -578,3 +718,4 @@ test('the snapshot carries the queue without prompt text', async () => {
     assert.equal(snap.historyOk, true);
   });
 });
+
