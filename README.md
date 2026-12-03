@@ -225,18 +225,24 @@ GET /comfy-progress/api/diag?report=<json> → 客户端主动上报
 ## 七、开发与测试
 
 ```powershell
-node test/pure.test.mjs        # 34 条：拓扑排序、阶段筛选（含占位符排除）、tqdm 解析、总进度等权、速度、单调性、状态机
-node test/client.smoke.mjs     # 4 条：模块体、双槽位注册、离线文案、文案键 zh/en 对齐
-node test/settings.test.mjs    # 2 条：配置路由端到端
-node test/position.test.mjs    # 7 条：位置锚点、缩放不漂移、越界夹取、圆点配色
-node test/accent.test.mjs      # 5 条：主色校验
-node test/accent-value.test.mjs # 6 条：交给 CSS 的值必须是具体颜色
-node test/color-pipeline.test.mjs # 6 条：静态扫描颜色管线
-node test/verify_boot.mjs      # 启动图一致性
-node test/verify_profile.mjs   # 全 profile factory id 检查
+node test/pure.test.mjs           # 34 条：拓扑排序、阶段筛选（含占位符排除）、tqdm 解析、总进度等权、速度、单调性、状态机
+node test/tasks.test.mjs          # 35 条：正/负向提示词提取、负向缺失、上游链查找、队列归一化与排序、历史两种格式一致性、图片索引越界
+node test/queue-routes.test.mjs   # 12 条：/api/task 与 /api/image 端到端（假 ComfyUI 服务器、缓存、越权防护）
+node test/client.smoke.mjs        # 5 条：模块体、双槽位注册、离线文案、文案键 zh/en 对齐、状态文案组合
+node test/settings.test.mjs       # 2 条：配置路由端到端
+node test/position.test.mjs       # 14 条：位置锚点、缩放不漂移、越界夹取、拖动守卫、面板锚定与翻转
+node test/accent.test.mjs         # 5 条：主色校验
+node test/accent-value.test.mjs   # 6 条：交给 CSS 的值必须是具体颜色
+node test/color-pipeline.test.mjs # 13 条：静态扫描颜色管线、分隔线与图钉几何、图层 z-index、提示词换行
+node test/verify_boot.mjs         # 启动图一致性（需本地 profile）
+node test/verify_profile.mjs      # 全 profile factory id 检查（需本地 profile）
 ```
 
-全部零外部依赖，只用 Node 内置模块（`node:fs/promises`、`node:os`、`node:path`）。
+**共 126 条断言，9 个可跑文件**（后两个依赖本地 profile，CI 里跳过）。
+
+全部零外部依赖，只用 Node 内置模块（`node:fs/promises`、`node:os`、`node:path`、`node:http`）。
+
+> 判断测试是否通过**只看退出码**。用 `Select-String` 过滤输出判断过一次，把失败读成了通过——那次 `dockInsetPx` 字段已被删除但测试没跟着改。
 
 ---
 
@@ -285,6 +291,8 @@ GET /comfy-progress/api/config?reset=1          → 清空界面改过的字段
 
 ## 视觉与位置
 
+> 这一节讲进度条本身的样子。任务队列下拉框见下一节。
+
 位置：**帧级浮层**（`shell.overlay`），固定定位、可拖动，不属于任何列。
 
 > 0.2.1 及更早用的是 `conversation.input.dock`（输入框上方条带）。0.2.2 把 composer 改成可拖动容器后，那里的 `position: fixed` 会相对容器定位，导致进度条跟着输入框跑且拖不到窗口上方。改用 `shell.overlay` 后正常。
@@ -319,7 +327,6 @@ GET /comfy-progress/api/config?reset=1          → 清空界面改过的字段
 **状态还是 `running` 但轮询失败**时显示黄而不是绿——此时页面已无法确认进度真的在推进，报绿等于撒谎。
 
 ### 黑色进度条事故（已修）
-
 **现象**：进度条填充是黑的，只有流光经过的地方才发白；百分比数字也是黑的。但左侧圆点颜色正常。
 
 **根因**：`--cfp-accent` 这个变量的值是另一个 `var()` 字符串，展开后变成三层嵌套：
@@ -382,6 +389,75 @@ anchor = { dx: chipX - columnLeft, dy: chipY - columnTop, refW, refH }
 
 ---
 
+## 任务队列与提示词
+
+进度条最右侧、图钉左边有一个「∨」箭头，两者之间有一条 1px 的短竖线分隔。点开后展开一个面板：
+
+```
+● 采样  ▮▮▮▮░  48%   耗时 1:12 · 24/50 · 2.31 秒/步  ∨ │ 📌
+                                                       ↑新 ↑新
+```
+
+面板分三组，内容全部来自 ComfyUI 的真实队列，**不需要 agent 配合**——手动在 ComfyUI 里挂任务一样能看到：
+
+| 分组 | 行内容 |
+|---|---|
+| 正在运行 | 绿点 + 阶段名 + 百分比 + 已用时间 |
+| 排队中 | 黄点 + `#1` `#2`… 队列序号 + 「排队中」 |
+| 已完成 | 灰点 + 耗时（失败/中断用不同颜色） |
+
+> 排队序号按 ComfyUI 内部的 `priority` 排序，不是按接口返回的数组顺序。批量提交时数组顺序可能是乱的，直接用会把 `#2` 标错。
+
+面板在下方空间不够时会**翻到进度条上方**——进度条默认停在窗口底部附近，只向下展开会直接挂到屏幕外。
+
+每行右侧有「查看」按钮，点开弹窗：
+
+- **正向提示词**：完整文本，可选中、可一键复制
+- **负向提示词**：如果工作流没有负向条件（蒸馏模型、纯 img2img 等），**这一整块不显示**——不是显示一个空框
+- **成品图**：网格缩略图，点击在新标签页打开原图
+- **排队中的任务只有提示词**，没有图片区，因为还没跑出东西
+
+弹窗按 Esc、点蒙层或点右上角 ✕ 关闭。
+
+### 提示词是怎么提取的
+
+ComfyUI 没有统一的「提示词」字段，每个编码节点自己起名。插件的做法：
+
+1. 找采样节点：必须有 `positive` 输入（只按名字匹配 `/Sampler/` 会误中 `KSamplerSelect` 这种不编码的节点）
+2. 从采样器的 `positive` / `negative` 链接出发，向上游广度优先查找最多 6 跳，找第一个带文本的节点
+3. 依次识别这些输入名：`text`（`CLIPTextEncode`）、`prompt`（`TextEncodeQwenImageEdit`）、`text_g`（`CLIPTextEncodeSDXL`）、`t5xxl` / `clip_l`（`CLIPTextEncodeFlux`）
+
+用「有没有 `positive` 输入」这个实际证据来判定采样器，是因为图里什么节点都可能出现，名字靠不住。
+
+### 隐私
+
+提示词和图片**只在本机内存和浏览器之间流转**：
+
+- 不落盘（除了 ComfyUI 自己保存的图片文件本身）
+- 不发往任何外部服务
+- 不进入 DSH 的会话日志
+- 快照接口（每 400ms 一次）里**不含任何提示词文本**，只有任务 id、状态和小数字；完整提示词只在该条任务被点开时拉取一次
+
+### 图片为什么要经过插件转发
+
+图片由 Host 半边的 `/comfy-progress/api/image` 转发，而不是让浏览器直接 `<img src="http://127.0.0.1:8188/view?…">`：
+
+| 直接连 | 经代理 |
+|---|---|
+| DSH 若以 HTTPS 提供服务，会被浏览器当作混合内容拦掉 | 同源，不受协议影响 |
+| 依赖 ComfyUI 的 CORS 配置 | 不依赖 |
+| 需要把文件路径交给前端 | 前端只传 `id` + 序号，文件名由 Host 从该任务的 `outputs` 里查，**不接受任意路径** |
+
+代理内部用 `/view?preview=webp;90` 让 ComfyUI 自己重编码（只压不改尺寸），缩略图更省流量。
+
+### 历史条数
+
+设置页「行为 → 历史任务条数」可调，范围 0–50，默认 10。设成 0 就完全不显示已完成列表。
+
+这一项的拉取是**限速的**（最快 2.5 秒一次，不跟随 400ms 轮询），且失败不影响主进度条——只会让下拉框显示「历史暂不可用」。
+
+---
+
 ## 为什么需要后两个检查
 
 2026-11-26 的一次重启崩机，根因是 `client.js` 里写成了：
@@ -403,10 +479,13 @@ window.__ModuleLoader__.load({ id: 'dsh-comfy-progress', ... })  // 错
 
 ## 已知边界
 
-- 只读取进度，**不控制** ComfyUI（不提交、不取消）。
+- 只读取进度和队列，**不控制** ComfyUI（不提交、不取消、不删除任务）。
 - 阶段判定依赖 ComfyUI 的进度上报行为；跨大版本可能需要调整白名单。
 - 日志降级路径的"每步秒数"来自 tqdm 输出，精度低于桥接。
 - 位置存在浏览器 `localStorage`，换浏览器/清缓存会重置。
+- 队列面板读的是 ComfyUI 自己的队列和历史；**插件被装进 DSH 之前跑的老任务不会出现**（除非仍在 ComfyUI 的历史里）。
+- 历史接口优先用 `/api/jobs`，老版本 ComfyUI 没有这个接口时自动降级到 `/history`，此时下拉框能多看到提示词但请求体更大。
+- 图片缩略图只做重新编码（webp），**不做缩放**；超大图片在网格里仍要下载完整尺寸。
 
 ---
 

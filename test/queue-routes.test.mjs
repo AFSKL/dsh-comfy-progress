@@ -1,0 +1,438 @@
+/**
+ * The two new Host routes, driven end to end against a fake ComfyUI.
+ *
+ * `accent.test.mjs` and `settings.test.mjs` call a route handler with hand-made
+ * request/response objects; that is enough for pure validation but cannot show
+ * a payload travelling through `fetch`, a timeout, or a fallback. This file
+ * starts a real HTTP server standing in for ComfyUI, points the plugin at it,
+ * and asserts on what the routes actually return.
+ *
+ * The behaviours pinned here:
+ *   - /api/task resolves running and pending ids from the poller alone
+ *   - /api/task falls back to /api/jobs/{id} for a finished id, then caches it
+ *   - /api/image only ever serves a file that the task's own outputs list
+ *   - both routes reject a non-GET verb, matching the desktop shell's contract
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const DATA_ROOT = mkdtempSync(join(tmpdir(), 'cfp-routes-'));
+process.env.DSH_HOME = DATA_ROOT;
+
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+]);
+
+function makePrompt(positive, negative) {
+  const prompt = {
+    '3': {
+      class_type: 'KSampler',
+      inputs: { positive: ['6', 0], negative: ['7', 0], steps: 20 },
+    },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: positive } },
+    '7': { class_type: 'CLIPTextEncode', inputs: { text: negative } },
+  };
+  return prompt;
+}
+
+/**
+ * A stand-in for ComfyUI. Tracks how many times each path was requested so the
+ * caching behaviour can be asserted by request count rather than by timing.
+ */
+async function startFakeComfy() {
+  const state = {
+    hits: [],
+    running: [
+      [10, 'run-1', makePrompt('running prompt', 'running negative'), { create_time: 1_700_000_000_000 }, []],
+    ],
+    pending: [
+      [12, 'p-2', makePrompt('second prompt', 'second negative'), { create_time: 1_700_000_000_200 }, []],
+      [11, 'p-1', makePrompt('first prompt', 'first negative'), { create_time: 1_700_000_000_100 }, []],
+      // Flux-style graph: the sampler has no `negative` pin at all. Queued third
+      // so the priority sort is still observable in the snapshot test.
+      [
+        13,
+        'p-none',
+        {
+          '3': { class_type: 'KSampler', inputs: { positive: ['6', 0], steps: 8 } },
+          '6': { class_type: 'CLIPTextEncode', inputs: { text: 'solo positive' } },
+        },
+        { create_time: 1_700_000_000_300 },
+        [],
+      ],
+    ],
+    jobs: {
+      'job-done': {
+        id: 'job-done',
+        status: 'completed',
+        execution_start_time: 1_700_000_000_000,
+        execution_end_time: 1_700_000_061_000,
+        outputs: {
+          '9': { images: [{ filename: 'done_00001_.png', subfolder: 'sub', type: 'output' }] },
+        },
+        workflow: { prompt: makePrompt('finished prompt', 'finished negative'), extra_data: {} },
+      },
+    },
+    // Filenames the fake /view will serve; anything else is a 404.
+    files: new Set(['done_00001_.png']),
+  };
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    state.hits.push(url.pathname);
+
+    const json = (value, status = 200) => {
+      const body = JSON.stringify(value);
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(body);
+    };
+
+    if (url.pathname === '/queue') {
+      json({ queue_running: state.running, queue_pending: state.pending });
+      return;
+    }
+    if (url.pathname === '/dsh/progress') {
+      json({ error: 'not installed' }, 503);
+      return;
+    }
+    if (url.pathname.startsWith('/api/jobs/')) {
+      const id = decodeURIComponent(url.pathname.slice('/api/jobs/'.length));
+      const job = state.jobs[id];
+      if (!job) json({ error: 'Job not found' }, 404);
+      else json(job);
+      return;
+    }
+    if (url.pathname === '/api/jobs') {
+      const rows = Object.values(state.jobs).map((job) => ({
+        id: job.id,
+        status: job.status,
+        execution_start_time: job.execution_start_time,
+        execution_end_time: job.execution_end_time,
+        previewable_outputs_count: 1,
+      }));
+      json({ jobs: rows, pagination: { total: rows.length } });
+      return;
+    }
+    if (url.pathname === '/history') {
+      const out = {};
+      for (const job of Object.values(state.jobs)) {
+        out[job.id] = {
+          prompt: [10, job.id, job.workflow.prompt, {}, []],
+          outputs: job.outputs,
+          status: {
+            status_str: 'success',
+            completed: true,
+            messages: [
+              ['execution_start', { timestamp: job.execution_start_time }],
+              ['execution_success', { timestamp: job.execution_end_time }],
+            ],
+          },
+        };
+      }
+      json(out);
+      return;
+    }
+    if (url.pathname === '/view') {
+      const filename = url.searchParams.get('filename');
+      if (!filename || !state.files.has(filename)) {
+        json({ error: 'not found' }, 404);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'image/webp' });
+      res.end(PNG_BYTES);
+      return;
+    }
+    json({ error: 'unexpected path ' + url.pathname }, 500);
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  return {
+    state,
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise((resolve) => {
+        // keep-alive sockets keep close() from settling; drop them first.
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/** Boot the plugin against the fake ComfyUI and return its route table. */
+async function boot(baseUrl, config) {
+  const routes = new Map();
+  const cleanups = [];
+  const mod = await import('../index.js');
+  const ctx = {
+    webServer: {
+      register(route) {
+        routes.set(`${route.kind}:${route.path}`, route);
+        return () => routes.delete(`${route.kind}:${route.path}`);
+      },
+    },
+    effect(fn) {
+      const cleanup = fn();
+      cleanups.push(cleanup);
+      return () => {
+        if (typeof cleanup === 'function') cleanup();
+      };
+    },
+  };
+  mod.apply(ctx, {
+    baseUrl,
+    pollMs: 60_000,
+    idlePollMs: 60_000,
+    requestTimeoutMs: 3000,
+    ...config,
+  });
+  return {
+    routes,
+    dispose() {
+      for (const cleanup of cleanups) if (typeof cleanup === 'function') cleanup();
+    },
+  };
+}
+
+/** Let the initial poll (and its history fetch) settle. */
+function settle(ms = 120) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function call(route, { method = 'GET', url = '/' } = {}) {
+  return new Promise((resolve) => {
+    const req = { method, url };
+    const res = {
+      statusCode: 0,
+      headers: {},
+      body: null,
+      writeHead(code, headers) {
+        this.statusCode = code;
+        this.headers = headers || {};
+      },
+      end(body) {
+        resolve({ status: this.statusCode, headers: this.headers, body });
+      },
+    };
+    route.handler(req, res);
+  });
+}
+
+async function withPlugin(fn, config) {
+  const comfy = await startFakeComfy();
+  const plugin = await boot(comfy.baseUrl, { historyCount: 5, ...config });
+  try {
+    // Let the first poll run and, with it, the history fetch.
+    await settle();
+    await fn(plugin.routes, comfy);
+  } finally {
+    plugin.dispose();
+    await comfy.close();
+    rmSync(DATA_ROOT, { recursive: true, force: true });
+  }
+}
+
+// ------------------------------------------------------------- /api/task
+
+test('a pending task resolves from the poller with no upstream request', async () => {
+  await withPlugin(async (routes, comfy) => {
+    const route = routes.get('exact:/comfy-progress/api/task');
+    assert.ok(route, 'task route registered');
+
+    const before = comfy.state.hits.length;
+    const res = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
+    assert.equal(res.status, 200);
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.task.id, 'p-1');
+    assert.equal(payload.task.state, 'pending');
+    assert.equal(payload.task.positive, 'first prompt');
+    assert.equal(payload.task.negative, 'first negative');
+    assert.equal(payload.task.negativeMissing, false);
+    // A queued job has produced nothing yet.
+    assert.deepEqual(payload.task.images, []);
+
+    // The graph came from the /queue payload the poller already had, so this
+    // call must not have touched ComfyUI at all.
+    assert.equal(comfy.state.hits.length, before, 'no upstream request for a pending task');
+  });
+});
+
+test('a running task resolves from the poller', async () => {
+  await withPlugin(async (routes) => {
+    const res = await call(routes.get('exact:/comfy-progress/api/task'), {
+      url: '/comfy-progress/api/task?id=run-1',
+    });
+    assert.equal(res.status, 200);
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.task.state, 'running');
+    assert.equal(payload.task.positive, 'running prompt');
+  });
+});
+
+test('a finished task is fetched once and then cached', async () => {
+  await withPlugin(async (routes, comfy) => {
+    const route = routes.get('exact:/comfy-progress/api/task');
+
+    const first = await call(route, { url: '/comfy-progress/api/task?id=job-done' });
+    assert.equal(first.status, 200);
+    const payload = JSON.parse(first.body);
+    assert.equal(payload.task.positive, 'finished prompt');
+    assert.equal(payload.task.negative, 'finished negative');
+    assert.equal(payload.task.images.length, 1);
+    assert.equal(payload.task.durationMs, 61_000);
+
+    const afterFirst = comfy.state.hits.filter((path) => path === '/api/jobs/job-done').length;
+    assert.equal(afterFirst, 1, 'the detail endpoint was called once');
+
+    const second = await call(route, { url: '/comfy-progress/api/task?id=job-done' });
+    assert.equal(second.status, 200);
+    const again = comfy.state.hits.filter((path) => path === '/api/jobs/job-done').length;
+    // Reopening the same dialog must not re-hit ComfyUI: the task cache is the
+    // whole reason the panel feels instant on a second click.
+    assert.equal(again, 1, 'the cached task was served without a second request');
+  });
+});
+
+test('a task with no negative conditioning omits it', async () => {
+  // This one appends a queue row after boot, so it needs a real (short) poll
+  // interval; every other case reads the state the first poll already gathered.
+  await withPlugin(async (routes, comfy) => {
+    const res = await call(routes.get('exact:/comfy-progress/api/task'), {
+      url: '/comfy-progress/api/task?id=p-none',
+    });
+    assert.equal(res.status, 200);
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.task.positive, 'solo positive');
+    assert.equal(payload.task.negative, null);
+    assert.equal(payload.task.negativeMissing, true);
+  });
+});
+
+test('/api/task rejects a missing or unknown id', async () => {
+  await withPlugin(async (routes) => {
+    const route = routes.get('exact:/comfy-progress/api/task');
+
+    const missing = await call(route, { url: '/comfy-progress/api/task' });
+    assert.equal(missing.status, 400);
+
+    const unknown = await call(route, { url: '/comfy-progress/api/task?id=does-not-exist' });
+    assert.equal(unknown.status, 404);
+  });
+});
+
+test('/api/task rejects every non-GET verb', async () => {
+  await withPlugin(async (routes) => {
+    const route = routes.get('exact:/comfy-progress/api/task');
+    for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
+      const res = await call(route, { method, url: '/comfy-progress/api/task?id=run-1' });
+      assert.equal(res.status, 405, `${method} must be refused`);
+    }
+  });
+});
+
+// ------------------------------------------------------------ /api/image
+
+test('an image is proxied from the task outputs, not from a user filename', async () => {
+  await withPlugin(async (routes) => {
+    const res = await call(routes.get('exact:/comfy-progress/api/image'), {
+      url: '/comfy-progress/api/image?id=job-done&i=0',
+    });
+    assert.equal(res.status, 200);
+    assert.ok(String(res.headers['content-type']).startsWith('image/'));
+    assert.equal(res.headers['content-length'], String(PNG_BYTES.length));
+    // Bytes, not JSON: an <img> has to be able to decode this directly.
+    assert.deepEqual(Buffer.from(res.body), PNG_BYTES);
+  });
+});
+
+test('/api/image rejects an out-of-range or malformed index', async () => {
+  await withPlugin(async (routes, comfy) => {
+    const route = routes.get('exact:/comfy-progress/api/image');
+    // Give the fake a filename that exists, so a 404 can only come from the
+    // index check rather than from a missing file.
+    for (const i of ['1', '999', '-1', '1.5', 'abc', '']) {
+      const res = await call(route, { url: `/comfy-progress/api/image?id=job-done&i=${encodeURIComponent(i)}` });
+      assert.equal(res.status, 404, `i=${i} must not resolve to an image`);
+    }
+    // The guard is index-based only: no filename ever reaches the fake /view.
+    const viewHits = comfy.state.hits.filter((p) => p === '/view');
+    assert.equal(viewHits.length, 0, 'a rejected index must not reach upstream');
+  });
+});
+
+test('/api/image cannot be pointed at an arbitrary file', async () => {
+  await withPlugin(async (routes, comfy) => {
+    const route = routes.get('exact:/comfy-progress/api/image');
+    // A crafted request trying to smuggle a filename in must simply fail: the
+    // route only reads `id` and `i`, and looks the name up from the job itself.
+    const res = await call(route, {
+      url: '/comfy-progress/api/image?id=job-done&i=0&filename=../../etc/passwd&type=output',
+    });
+    assert.equal(res.status, 200, 'the extra parameters are ignored, not honoured');
+    assert.ok(String(res.headers['content-type']).startsWith('image/'));
+
+    const upstream = comfy.state.hits.filter((p) => p === '/view').length;
+    assert.equal(upstream, 1);
+  });
+});
+
+test('/api/image reports a missing upstream file as 404, not as an image', async () => {
+  await withPlugin(async (routes, comfy) => {
+    // The job lists a file the fake /view refuses to serve.
+    comfy.state.jobs['job-done'].outputs = {
+      '9': { images: [{ filename: 'deleted.png', subfolder: '', type: 'output' }] },
+    };
+    const res = await call(routes.get('exact:/comfy-progress/api/image'), {
+      url: '/comfy-progress/api/image?id=job-done&i=0',
+    });
+    assert.equal(res.status, 404);
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, false);
+  });
+});
+
+test('/api/image rejects a non-GET verb and a missing id', async () => {
+  await withPlugin(async (routes) => {
+    const route = routes.get('exact:/comfy-progress/api/image');
+    const missing = await call(route, { url: '/comfy-progress/api/image' });
+    assert.equal(missing.status, 400);
+
+    for (const method of ['POST', 'DELETE']) {
+      const res = await call(route, { method, url: '/comfy-progress/api/image?id=job-done&i=0' });
+      assert.equal(res.status, 405);
+    }
+  });
+});
+
+// --------------------------------------------------------------- snapshot
+
+test('the snapshot carries the queue without prompt text', async () => {
+  await withPlugin(async (routes) => {
+    const res = await call(routes.get('exact:/comfy-progress/api/snapshot'), {
+      url: '/comfy-progress/api/snapshot',
+    });
+    assert.equal(res.status, 200);
+    const snap = JSON.parse(res.body);
+
+    assert.ok(Array.isArray(snap.queue), 'queue rows present');
+    const states = snap.queue.map((row) => row.state);
+    assert.ok(states.includes('running'), 'running row present');
+    assert.ok(states.includes('pending'), 'pending rows present');
+    // Pending order follows the priority, not the array order the fake returned.
+    const pendingIds = snap.queue.filter((row) => row.state === 'pending').map((row) => row.id);
+    assert.deepEqual(pendingIds, ['p-1', 'p-2', 'p-none']);
+
+    const serialized = JSON.stringify(snap.queue);
+    assert.ok(!serialized.includes('first prompt'), 'no prompt text may reach the snapshot');
+    assert.ok(!serialized.includes('/view'), 'no image URL may reach the snapshot');
+
+    assert.equal(snap.historyCount, 5);
+    assert.equal(snap.historyOk, true);
+  });
+});

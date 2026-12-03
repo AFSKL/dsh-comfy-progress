@@ -118,3 +118,73 @@ test('the chip lives in shell.overlay, never inside the composer dock', () => {
     'must not register into conversation.composer.dock',
   );
 });
+
+// --- the queue panel and the task dialog -------------------------------------
+//
+// The same rule applies to everything added with them. `--cfp-accent` is set
+// inline on the chip, and a nested var() or a colour function anywhere in the
+// chain can void a whole declaration — which is how the bar once painted black.
+// These rules are new, so they get their own guard rather than relying on the
+// ones above, which only look at the bar's own rules.
+
+/** The CSS block for the queue panel and dialog, comments excluded. */
+const QUEUE_CSS = (() => {
+  const start = CSS.indexOf('.cfp-divider{');
+  assert.ok(start > 0, 'the queue CSS block exists');
+  return CSS.slice(start);
+})();
+
+test('the new panel and dialog rules carry no color-mix()', () => {
+  assert.ok(!/color-mix\(/.test(QUEUE_CSS), 'no colour function in the panel/dialog rules');
+});
+
+test('every accent reference in the new rules has a literal fallback', () => {
+  const bare = [...QUEUE_CSS.matchAll(/var\(--cfp-accent(?![,\s])\)/g)];
+  assert.equal(bare.length, 0, `${bare.length} var(--cfp-accent) without a fallback`);
+  const all = [...QUEUE_CSS.matchAll(/var\(--cfp-accent,\s*([^)]+)\)/g)].map((m) => m[1].trim());
+  assert.ok(all.length > 0, 'expected accent usages in the new rules');
+  for (const fb of all) {
+    assert.ok(/^#[0-9a-fA-F]{3,8}$/.test(fb), `fallback "${fb}" must be a hex colour`);
+  }
+});
+
+test('the divider is a 1px rule with margins on both sides', () => {
+  // The separator between the toggle and the pin. It is its own element rather
+  // than a border so it keeps equal air on both sides; a border would sit flush
+  // against the button and read as part of it.
+  const block = QUEUE_CSS.slice(0, QUEUE_CSS.indexOf('}') + 1);
+  assert.ok(/\.cfp-divider\{/.test(block), 'divider rule exists');
+  assert.ok(/width:1px/.test(block), 'divider is 1px wide');
+  assert.ok(/height:12px/.test(block), 'divider is 12px tall');
+  assert.ok(/margin:0 4px/.test(block), 'divider has the same margin on both sides');
+});
+
+test('the toggle and the pin share their geometry', () => {
+  const toggle = CSS.slice(CSS.indexOf('.cfp-toggle{'), CSS.indexOf('.cfp-toggle{') + 400);
+  const pin = CSS.slice(CSS.indexOf('.cfp-pin{'), CSS.indexOf('.cfp-pin{') + 400);
+  for (const prop of ['width:16px', 'height:16px', 'border-radius:4px', 'background:transparent']) {
+    assert.ok(toggle.includes(prop), `toggle has ${prop}`);
+    assert.ok(pin.includes(prop), `pin has ${prop}`);
+  }
+});
+
+test('the dialog and panel are fixed layers above the chip', () => {
+  // Both are siblings of the chip, not children: the chip is a 24px pill and a
+  // nested popover would be clipped by it.
+  const panel = CSS.slice(CSS.indexOf('.cfp-panel{'), CSS.indexOf('.cfp-panel{') + 400);
+  const mask = CSS.slice(CSS.indexOf('.cfp-mask{'), CSS.indexOf('.cfp-mask{') + 400);
+  assert.ok(/position:fixed/.test(panel), 'panel is fixed');
+  assert.ok(/position:fixed/.test(mask), 'dialog mask is fixed');
+  const zIndexOf = (block) => Number((/z-index:(\d+)/.exec(block) || [])[1]);
+  const chipZ = Number((/z-index:(\d+)/.exec(SRC.slice(SRC.indexOf('.cfp-root{'), SRC.indexOf('.cfp-root{') + 900)) || [])[1]);
+  assert.ok(zIndexOf(panel) > chipZ, `panel z ${zIndexOf(panel)} must clear the chip z ${chipZ}`);
+  assert.ok(zIndexOf(mask) > zIndexOf(panel), 'the dialog must cover the panel');
+});
+
+test('the dialog can render prompt text without collapsing newlines', () => {
+  const prompt = CSS.slice(CSS.indexOf('.cfp-prompt{'), CSS.indexOf('.cfp-prompt{') + 500);
+  assert.ok(/white-space:pre-wrap/.test(prompt), 'prompts keep their line breaks');
+  assert.ok(/word-break:break-word/.test(prompt), 'a long token must not overflow');
+  // One enormous prompt must not push the images out of reach.
+  assert.ok(/max-height:/.test(prompt), 'the prompt block is height-capped');
+});

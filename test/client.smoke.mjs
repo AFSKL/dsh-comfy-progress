@@ -203,13 +203,48 @@ test('the dictionary covers every key the row can ask for', () => {
     'settings.accentColor', 'settings.accentColor.hint',
     'settings.dockInsetPx', 'settings.dockInsetPx.hint',
     'settings.showFinishedMs', 'settings.showFinishedMs.hint',
+    'settings.historyCount', 'settings.historyCount.hint',
     'settings.baseUrl', 'settings.baseUrl.hint',
     'settings.saveOk', 'settings.saveFail', 'settings.reset', 'settings.resetOk',
     'settings.loading', 'settings.seconds',
+    // Queue panel + task dialog. Every one of these is rendered as literal text,
+    // so a missing key shows up in the UI as "queue.group.running".
+    'queue.toggle',
+    'queue.group.running', 'queue.group.pending', 'queue.group.finished',
+    'queue.empty', 'queue.unavailable', 'queue.readonly', 'queue.view',
+    'queue.pendingLabel', 'queue.runningMeta', 'queue.pendingIndex',
+    'queue.finishedMeta', 'queue.failedMeta', 'queue.cancelledMeta',
+    'task.title',
+    'task.state.running', 'task.state.pending', 'task.state.finished',
+    'task.state.failed', 'task.state.cancelled',
+    'task.duration', 'task.positive', 'task.negative', 'task.images',
+    'task.noImages', 'task.noPrompt', 'task.copy', 'task.copied', 'task.copyFail',
+    'task.close', 'task.loading', 'task.loadFail',
   ];
   for (const key of required) {
     assert.equal(typeof dicts.zh[key], 'string', `zh.${key}`);
     assert.equal(typeof dicts.en[key], 'string', `en.${key}`);
+    // A key whose value still equals the key was never translated.
+    assert.notEqual(dicts.zh[key], key, `zh.${key} is the raw key`);
+    assert.notEqual(dicts.en[key], key, `en.${key} is the raw key`);
   }
   assert.deepEqual(Object.keys(dicts.zh).sort(), Object.keys(dicts.en).sort(), 'zh/en key parity');
+});
+
+/**
+ * The dialog's state labels are built by concatenation —
+ * `t('task.state.' + state)` — so a missing status would render the raw key at
+ * runtime rather than fail a direct lookup here. Check the composed names.
+ */
+test('every task state composes to a translated label', () => {
+  const { ctx, dictionaries } = makeCtx();
+  loaded[0].factory(fakeRequire).apply(ctx);
+  const dicts = dictionaries[0].dicts;
+
+  // The five states the panel can hand to the dialog.
+  for (const state of ['running', 'pending', 'finished', 'failed', 'cancelled']) {
+    const key = `task.state.${state}`;
+    assert.equal(typeof dicts.zh[key], 'string', `zh.${key}`);
+    assert.equal(typeof dicts.en[key], 'string', `en.${key}`);
+  }
 });

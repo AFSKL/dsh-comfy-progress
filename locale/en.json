@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "ComfyUI generation progress",
-    "description": "A draggable floating chip showing ComfyUI progress in the window: live percentage, current stage, seconds per step, estimated time left, and total elapsed. Pin it to lock the position."
+    "description": "A draggable floating chip showing ComfyUI progress in the window: live percentage, current stage, seconds per step, estimated time left, and total elapsed. The arrow on its right opens a task queue listing running, queued and finished jobs; open any row to see its positive and negative prompts and the images it produced. Pin the chip to lock the position."
   }
 }

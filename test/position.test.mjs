@@ -150,3 +150,39 @@ test('the chip paints above the composer but is still clickable', () => {
   assert.ok(/z-index:\s*\d+/.test(SRC), 'chip has a z-index');
   assert.ok(/pointer-events:\s*auto/.test(SRC), 'chip accepts pointer events');
 });
+
+// --- the queue toggle's interaction with dragging ---------------------------
+
+test('pressing the queue toggle cannot start a drag', () => {
+  // The chip is dragged from its own `onPointerDown`, so a button inside it
+  // would drag the chip instead of activating. Both controls mark themselves
+  // and the handler skips them; this asserts the two halves stay in sync.
+  const guard = /closest\(([^)]*)\)/.exec(SRC);
+  assert.ok(guard, 'the drag handler has an exclusion guard');
+  assert.ok(/\.cfp-pin/.test(guard[1]), 'the pin is excluded from dragging');
+  assert.ok(/\[data-cfp-nodrag="true"\]/.test(guard[1]), 'nodrag elements are excluded from dragging');
+
+  // The toggle must actually carry the attribute the guard looks for.
+  const toggleBlock = SRC.slice(SRC.indexOf("className: 'cfp-toggle'"), SRC.indexOf("className: 'cfp-toggle'") + 400);
+  assert.ok(/data-cfp-nodrag/.test(toggleBlock), 'the toggle is marked as non-draggable');
+  // And it stops the pointer event so the chip's handler never sees it.
+  assert.ok(/onPointerDown/.test(toggleBlock), 'the toggle stops pointerdown propagation');
+});
+
+test('only a real resize re-anchors the panel', () => {
+  // The chip's own rule: a route change swaps the layout tree but keeps the
+  // viewport, and the panel is anchored to the chip's rect. Listening for
+  // anything else would move it on navigation.
+  const block = SRC.slice(SRC.indexOf('function useQueuePanel'), SRC.indexOf('function QueueRow'));
+  assert.ok(/addEventListener\('resize'/.test(block), 'the panel re-anchors on resize');
+  assert.ok(!/ResizeObserver/.test(block), 'no observer that would fire on unrelated layout changes');
+});
+
+test('the panel flips above the chip when there is no room below', () => {
+  // The chip's default seat is near the bottom of the window, so a panel that
+  // only ever opens downward would hang off-screen on first run.
+  const block = SRC.slice(SRC.indexOf('function panelPosition'), SRC.indexOf('function useQueuePanel'));
+  assert.ok(/fitsBelow/.test(block), 'the position helper measures the room below');
+  assert.ok(/above/.test(block), 'it computes an above-the-chip position');
+  assert.ok(/Math\.max\(4, Math\.min\(left/.test(block), 'the panel is clamped inside the window horizontally');
+});

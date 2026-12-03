@@ -10,6 +10,14 @@
  * node_modules. Only `node:` builtins and the injected `webServer` service.
  */
 import { ComfyProgressTracker, parseTqdmDump } from './lib/pure.js';
+import {
+  normalizeQueueEntries,
+  normalizeJobsResponse,
+  normalizeHistoryResponse,
+  summarizeTask,
+  extractImages,
+  imageAt,
+} from './lib/tasks.js';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -43,6 +51,7 @@ const DEFAULTS = {
   accentColor: '',
   barHeight: 6,
   showSheen: true,
+  historyCount: 10,
 };
 
 function clampInt(value, min, max, fallback) {
@@ -95,6 +104,9 @@ function readConfig(input) {
     accentColor: normalizeAccent(accentColor),
     barHeight: clampInt(cfg.barHeight, 3, 16, DEFAULTS.barHeight),
     showSheen: cfg.showSheen !== false,
+    // 0 disables the finished list entirely; the cap keeps the poller's history
+    // request and the panel's scroll height bounded.
+    historyCount: clampInt(cfg.historyCount, 0, 50, DEFAULTS.historyCount),
   };
 }
 
@@ -109,6 +121,40 @@ async function getJson(url, timeoutMs) {
     throw err;
   }
   return await res.json();
+}
+
+/**
+ * Fetch an image and buffer it.
+ *
+ * The panel shows thumbnails from a different origin (ComfyUI on 8188), so the
+ * browser cannot draw them without either a permissive CSP or a CORS response
+ * header ComfyUI does not send. Proxying through this Host makes every image
+ * same-origin, which works regardless of how ComfyUI was launched.
+ *
+ * The body is buffered rather than streamed: ComfyUI's `/view` has already
+ * re-encoded the file to webp at this point, so it is small, and a Buffer keeps
+ * the response headers (content-type, cache-control) trivial to set.
+ */
+async function getImage(url, timeoutMs) {
+  const res = await fetch(url, {
+    headers: { accept: 'image/*' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status} for ${url}`);
+    err.status = res.status;
+    throw err;
+  }
+  const type = String(res.headers.get('content-type') || '');
+  // ComfyUI answers a missing file with a JSON error under some builds; never
+  // let that reach an <img> and be decoded as a broken image.
+  if (!type.startsWith('image/')) {
+    const err = new Error(`upstream content-type was "${type}"`);
+    err.status = 502;
+    throw err;
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  return { buffer, contentType: type };
 }
 
 /** Saved settings, or `{}` when the file is absent/corrupt. Never throws. */
@@ -181,6 +227,129 @@ export function apply(ctx, config) {
   // three blind colour fixes in a row is the reason this exists.
   let clientDiag = null;
 
+  // ------------------------------------------------------------ task queue
+  //
+  // Three cooperating pieces, each with a different refresh cost:
+  //
+  //   queueState   running + pending, refreshed by the existing poll (the
+  //                `/queue` response is already in hand, so this is free)
+  //   historyState finished jobs, rate-limited to HISTORY_MIN_INTERVAL_MS
+  //   taskCache    per-task prompt + images, filled on demand when a dialog
+  //                opens and capped at TASK_CACHE_MAX entries
+  //
+  // The snapshot exposes only ids and small numbers from these; prompt text and
+  // image lists are served per task, because the snapshot is re-sent every
+  // 400 ms and must not grow with the length of the user's prompts.
+  const HISTORY_MIN_INTERVAL_MS = 2500;
+  const TASK_CACHE_MAX = 30;
+  const QUEUE_STALE_MS = 15000;
+
+  let queueState = { running: [], pending: [], updatedAt: 0 };
+  let historyState = { rows: [], ok: true, updatedAt: 0 };
+  let lastHistoryProbe = 0;
+  let historyInFlight = false;
+  /** promptId -> { prompt, outputs, task, cachedAt } */
+  const taskCache = new Map();
+
+  function cacheTask(id, entry) {
+    if (!id) return;
+    taskCache.delete(id);
+    taskCache.set(id, entry);
+    // Map preserves insertion order, so the first key is the least recently used.
+    while (taskCache.size > TASK_CACHE_MAX) {
+      const oldest = taskCache.keys().next();
+      if (oldest.done) break;
+      taskCache.delete(oldest.value);
+    }
+  }
+
+  function findCachedTask(id) {
+    const entry = taskCache.get(id);
+    if (!entry) return null;
+    // Refresh recency: re-insert so the LRU order reflects actual use rather
+    // than mere insertion time.
+    taskCache.delete(id);
+    taskCache.set(id, entry);
+    return entry;
+  }
+
+  /** Everything currently known about a task, or null if the id is unknown. */
+  function lookupTask(id) {
+    if (!id) return null;
+
+    const cached = findCachedTask(id);
+    if (cached) return cached;
+
+    for (const row of queueState.running) {
+      if (row.id === id) {
+        const entry = { prompt: row.prompt, outputs: null, state: 'running', task: null, cachedAt: Date.now() };
+        cacheTask(id, entry);
+        return entry;
+      }
+    }
+    for (const row of queueState.pending) {
+      if (row.id === id) {
+        const entry = { prompt: row.prompt, outputs: null, state: 'pending', task: null, cachedAt: Date.now() };
+        cacheTask(id, entry);
+        return entry;
+      }
+    }
+    const historyRow = historyState.rows.find((row) => row.id === id);
+    if (historyRow) {
+      // `/history` carries the graph; `/api/jobs` does not. When the graph is
+      // already here, the dialog opens without a second round trip.
+      const entry = {
+        prompt: historyRow.prompt || null,
+        outputs: null,
+        state: historyRow.state,
+        task: historyRow,
+        cachedAt: Date.now(),
+      };
+      cacheTask(id, entry);
+      return entry;
+    }
+    return null;
+  }
+
+  /**
+   * Finished jobs, from the cheapest source that works.
+   *
+   * `/api/jobs` is preferred: it returns summaries without the prompt graphs, so
+   * the payload stays small even with a long history. It only exists on newer
+   * ComfyUI builds, hence the `/history` fallback, which does carry graphs.
+   */
+  async function refreshHistory() {
+    if (historyInFlight || stopped || cfg.historyCount <= 0) return;
+    const now = Date.now();
+    if (now - lastHistoryProbe < HISTORY_MIN_INTERVAL_MS) return;
+    lastHistoryProbe = now;
+    historyInFlight = true;
+    try {
+      const base = `${cfg.baseUrl}`;
+      let rows = null;
+      try {
+        const jobs = await getJson(
+          `${base}/api/jobs?limit=${cfg.historyCount}&status=completed,failed,cancelled&sort_by=created_at&sort_order=desc`,
+          cfg.requestTimeoutMs,
+        );
+        rows = normalizeJobsResponse(jobs);
+      } catch {
+        rows = null;
+      }
+      if (!rows) {
+        const history = await getJson(`${base}/history?max_items=${cfg.historyCount}`, cfg.requestTimeoutMs);
+        rows = normalizeHistoryResponse(history);
+      }
+      historyState = { rows: rows.slice(0, cfg.historyCount), ok: true, updatedAt: now };
+    } catch {
+      // A missing history must never affect the progress bar: mark it stale and
+      // let the panel say so, but leave the snapshot's main fields alone.
+      historyState = { rows: historyState.rows, ok: false, updatedAt: now };
+    } finally {
+      historyInFlight = false;
+    }
+  }
+
   /** Re-derive the effective config from patch defaults + saved overrides. */
   function reapply(nextSaved) {
     saved = nextSaved && typeof nextSaved === 'object' ? nextSaved : {};
@@ -198,12 +367,54 @@ export function apply(ctx, config) {
       accentColor: cfg.accentColor,
       barHeight: cfg.barHeight,
       showSheen: cfg.showSheen,
+      // Queue rows: ids, states and small numbers only. Prompt text and image
+      // URLs are served per task by /api/task, so this payload stays flat no
+      // matter how long the prompts are — it is re-sent every 400 ms.
+      queue: buildQueueRows(),
+      historyCount: cfg.historyCount,
+      historyOk: historyState.ok,
       // Exposed so the actual painted colour can be inspected from outside
       // instead of inferred from the stylesheet.
       clientDiag,
       serverTime: Date.now(),
     };
   };
+
+  /**
+   * The queue block of the snapshot.
+   *
+   * Running and pending come from the poller; finished rows come from the
+   * history fetch, truncated to `historyCount`. `stale` lets the panel say
+   * "history unavailable" without hiding the queue it can still see.
+   */
+  function buildQueueRows() {
+    const now = Date.now();
+    const rows = [];
+    const queueFresh = now - queueState.updatedAt < QUEUE_STALE_MS;
+    if (queueFresh) {
+      // ComfyUI executes one prompt at a time; a second running row would be
+      // a lie the UI cannot represent.
+      if (queueState.running.length) {
+        rows.push({ id: queueState.running[0].id, state: 'running', index: null });
+      }
+      for (const row of queueState.pending) {
+        rows.push({ id: row.id, state: 'pending', index: row.index });
+      }
+    }
+    if (cfg.historyCount > 0) {
+      for (const job of historyState.rows.slice(0, cfg.historyCount)) {
+        rows.push({
+          id: job.id,
+          state: job.state || 'finished',
+          index: null,
+          durationMs: job.durationMs,
+          finishedAt: job.finishedAt,
+          imageCount: job.imageCount,
+        });
+      }
+    }
+    return rows;
+  }
 
   async function pollOnce() {
     if (inFlight || stopped) return;
@@ -214,11 +425,21 @@ export function apply(ctx, config) {
         queue = await getJson(`${cfg.baseUrl}/queue`, cfg.requestTimeoutMs);
       } catch (error) {
         failures += 1;
+        // ComfyUI is unreachable, so the queue board is no longer evidence of
+        // anything. Clearing it immediately beats letting the panel show a
+        // queue that this process can no longer confirm.
+        queueState = { running: [], pending: [], updatedAt: 0 };
         tracker.markOffline();
         return;
       }
       failures = 0;
       const { running, queueDepth } = readRunning(queue);
+
+      // The queue board costs nothing extra here: `/queue` is already in hand,
+      // and its pending tuples carry the full prompt graphs, so a queued task's
+      // dialog opens without another request.
+      const board = normalizeQueueEntries(queue);
+      queueState = { running: board.running, pending: board.pending, updatedAt: Date.now() };
 
       let bridge = null;
       let logs = null;
@@ -254,6 +475,10 @@ export function apply(ctx, config) {
       }
 
       tracker.update({ now: performance.now(), running, queueDepth, bridge, logs, job });
+      // Deliberately not awaited: a slow history endpoint must not delay the
+      // progress bar's next sample. The function rate-limits itself and marks
+      // historyState.ok = false on failure.
+      refreshHistory().catch(() => {});
     } finally {
       inFlight = false;
       schedule();
@@ -415,6 +640,189 @@ export function apply(ctx, config) {
       },
     });
 
+    /**
+     * One task's prompt text and image list, fetched when its dialog opens.
+     *
+     *   GET /comfy-progress/api/task?id=<promptId>
+     *
+     * Running and pending ids resolve from the poller's own state with no
+     * upstream request at all. A finished id may need `/api/jobs/{id}` — the
+     * only endpoint that returns a job's outputs — and that answer is cached,
+     * so reopening the same dialog does not hit ComfyUI again.
+     */
+    const disposeTaskRoute = ctx.webServer.register({
+      kind: 'exact',
+      path: '/comfy-progress/api/task',
+      handler: async (req, res) => {
+        const write = (status, value, extraHeaders) => {
+          res.writeHead(status, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+            ...(extraHeaders || {}),
+          });
+          res.end(JSON.stringify(value));
+        };
+
+        const verb = String(req.method || 'GET').toUpperCase();
+        if (verb !== 'GET' && verb !== 'HEAD') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+
+        let id;
+        try {
+          id = new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('id');
+        } catch {
+          id = null;
+        }
+        if (!id) {
+          write(400, { ok: false, error: 'id is required' });
+          return;
+        }
+
+        try {
+          let entry = lookupTask(id);
+
+          // A finished job known only as a summary needs its outputs and graph.
+          if (entry && !entry.prompt && !entry.outputs) {
+            try {
+              const job = await getJson(
+                `${cfg.baseUrl}/api/jobs/${encodeURIComponent(id)}`,
+                cfg.requestTimeoutMs,
+              );
+              const graph = job && job.workflow && job.workflow.prompt;
+              entry = {
+                prompt: graph && typeof graph === 'object' ? graph : null,
+                outputs: job && job.outputs ? job.outputs : null,
+                state: entry.state,
+                task: entry.task,
+                cachedAt: Date.now(),
+              };
+              cacheTask(id, entry);
+            } catch {
+              // Fall through with the summary alone: the dialog still shows the
+              // timing and can say the prompt is unavailable.
+            }
+          }
+
+          if (!entry) {
+            write(404, { ok: false, error: 'unknown task id' });
+            return;
+          }
+
+          const summary = summarizeTask({
+            id,
+            state: entry.state || (entry.task && entry.task.state) || 'finished',
+            status: entry.task ? entry.task.status : null,
+            prompt: entry.prompt,
+            outputs: entry.outputs,
+            durationMs: entry.task ? entry.task.durationMs : null,
+            finishedAt: entry.task ? entry.task.finishedAt : null,
+            createdAt: entry.task ? entry.task.createdAt : null,
+          });
+          write(200, { ok: true, task: summary });
+        } catch (error) {
+          write(500, { ok: false, error: String((error && error.message) || error) });
+        }
+      },
+    });
+
+    /**
+     * Image proxy for the dialog's thumbnails.
+     *
+     *   GET /comfy-progress/api/image?id=<promptId>&i=<index>
+     *
+     * Accepts an id and an index — never a filename. The filename is looked up
+     * from the task's own outputs, so a crafted request cannot turn this into a
+     * reader for arbitrary files on the ComfyUI host; `imageAt` bounds-checks
+     * the index against the list it found.
+     *
+     * `preview=webp` asks ComfyUI to re-encode (it does not resize), which keeps
+     * a 4K PNG from being sent at full size just to fill a 100px thumbnail.
+     */
+    const disposeImageRoute = ctx.webServer.register({
+      kind: 'exact',
+      path: '/comfy-progress/api/image',
+      handler: async (req, res) => {
+        const fail = (status, error) => {
+          res.writeHead(status, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          });
+          res.end(JSON.stringify({ ok: false, error }));
+        };
+
+        const verb = String(req.method || 'GET').toUpperCase();
+        if (verb !== 'GET' && verb !== 'HEAD') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+
+        let params;
+        try {
+          params = new URL(req.url || '/', 'http://127.0.0.1').searchParams;
+        } catch {
+          params = new URLSearchParams();
+        }
+        const id = params.get('id');
+        if (!id) {
+          fail(400, 'id is required');
+          return;
+        }
+
+        try {
+          let entry = lookupTask(id);
+          if (entry && !entry.outputs) {
+            // Same one-shot detail fetch as /api/task: an image can only be
+            // addressed after its job's outputs are known.
+            try {
+              const job = await getJson(
+                `${cfg.baseUrl}/api/jobs/${encodeURIComponent(id)}`,
+                cfg.requestTimeoutMs,
+              );
+              if (job && job.outputs) {
+                entry = { ...entry, outputs: job.outputs, prompt: entry.prompt };
+                cacheTask(id, entry);
+              }
+            } catch {
+              /* reported below as "no such image" */
+            }
+          }
+
+          const images = extractImages(entry && entry.outputs);
+          const image = imageAt(images, params.get('i'));
+          if (!image) {
+            fail(404, 'no such image');
+            return;
+          }
+
+          const query = new URLSearchParams({ filename: image.filename, type: image.type });
+          if (image.subfolder) query.set('subfolder', image.subfolder);
+          query.set('preview', 'webp;90');
+
+          const { buffer, contentType } = await getImage(
+            `${cfg.baseUrl}/view?${query.toString()}`,
+            // Image decoding is slower than a JSON probe; give it more room.
+            Math.max(cfg.requestTimeoutMs, 5000),
+          );
+
+          res.writeHead(200, {
+            'content-type': contentType,
+            'content-length': String(buffer.length),
+            // A finished job's files never change, so the browser may cache
+            // them; a running job's preview may, so use no-store for that.
+            'cache-control': entry.state === 'finished' ? 'private, max-age=600' : 'no-store',
+          });
+          res.end(verb === 'HEAD' ? undefined : buffer);
+        } catch (error) {
+          const status = error && Number(error.status) === 404 ? 404 : 502;
+          fail(status, String((error && error.message) || error));
+        }
+      },
+    });
+
     const disposeRoute = ctx.webServer.register({
       kind: 'exact',
       path: '/comfy-progress/api/snapshot',
@@ -451,9 +859,12 @@ export function apply(ctx, config) {
       stopped = true;
       clearTimeout(timer);
       timer = null;
+      taskCache.clear();
       disposeRoute();
       disposeConfigRoute();
       disposeDiagRoute();
+      disposeTaskRoute();
+      disposeImageRoute();
     };
   }, 'comfy-progress: routes and poller');
 }

@@ -78,12 +78,50 @@ window.__ModuleLoader__.load({
       'settings.showFinishedMs.hint': '毫秒，0 表示立即回到空闲状态。',
       'settings.baseUrl': 'ComfyUI 地址',
       'settings.baseUrl.hint': '默认 http://127.0.0.1:8188，换端口时改这里。',
+      'settings.historyCount': '历史任务条数',
+      'settings.historyCount.hint': '队列下拉框里「已完成」最多显示几条，0 表示不显示历史。',
       'settings.saveOk': '已保存',
       'settings.saveFail': '保存失败',
       'settings.reset': '恢复默认',
       'settings.resetOk': '已恢复默认',
       'settings.loading': '读取中…',
       'settings.seconds': '秒',
+
+      // Task queue panel
+      'queue.toggle': '任务队列',
+      'queue.group.running': '正在运行',
+      'queue.group.pending': '排队中',
+      'queue.group.finished': '已完成',
+      'queue.empty': '暂无任务',
+      'queue.unavailable': '历史暂不可用',
+      'queue.readonly': '只读 · 删除任务请回 ComfyUI',
+      'queue.view': '查看',
+      'queue.pendingLabel': '排队中',
+      'queue.runningMeta': '{percent}% · 已用 {time}',
+      'queue.pendingIndex': '#{n}',
+      'queue.finishedMeta': '耗时 {time}',
+      'queue.failedMeta': '失败 · {time}',
+      'queue.cancelledMeta': '已中断 · {time}',
+
+      // Task detail dialog
+      'task.title': '任务详情',
+      'task.state.running': '正在运行',
+      'task.state.pending': '排队中',
+      'task.state.finished': '已完成',
+      'task.state.failed': '失败',
+      'task.state.cancelled': '已中断',
+      'task.duration': '耗时 {time}',
+      'task.positive': '正向提示词',
+      'task.negative': '负向提示词',
+      'task.images': '成品图 · {n} 张',
+      'task.noImages': '这个任务没有成品图',
+      'task.noPrompt': '读不到这个任务的提示词',
+      'task.copy': '复制',
+      'task.copied': '已复制',
+      'task.copyFail': '复制失败',
+      'task.close': '关闭',
+      'task.loading': '读取中…',
+      'task.loadFail': '读取失败',
     };
 
     var EN = {
@@ -143,12 +181,50 @@ window.__ModuleLoader__.load({
       'settings.showFinishedMs.hint': 'Milliseconds; 0 returns to idle immediately.',
       'settings.baseUrl': 'ComfyUI address',
       'settings.baseUrl.hint': 'Defaults to http://127.0.0.1:8188; change it when the port changes.',
+      'settings.historyCount': 'Finished tasks to keep',
+      'settings.historyCount.hint': 'How many completed tasks the queue panel lists; 0 hides the history entirely.',
       'settings.saveOk': 'Saved',
       'settings.saveFail': 'Save failed',
       'settings.reset': 'Reset to defaults',
       'settings.resetOk': 'Defaults restored',
       'settings.loading': 'Loading…',
       'settings.seconds': 's',
+
+      // Task queue panel
+      'queue.toggle': 'Task queue',
+      'queue.group.running': 'Running',
+      'queue.group.pending': 'Queued',
+      'queue.group.finished': 'Finished',
+      'queue.empty': 'No tasks',
+      'queue.unavailable': 'History unavailable',
+      'queue.readonly': 'Read-only · remove tasks in ComfyUI',
+      'queue.view': 'View',
+      'queue.pendingLabel': 'Queued',
+      'queue.runningMeta': '{percent}% · {time} elapsed',
+      'queue.pendingIndex': '#{n}',
+      'queue.finishedMeta': 'took {time}',
+      'queue.failedMeta': 'failed · {time}',
+      'queue.cancelledMeta': 'interrupted · {time}',
+
+      // Task detail dialog
+      'task.title': 'Task details',
+      'task.state.running': 'Running',
+      'task.state.pending': 'Queued',
+      'task.state.finished': 'Finished',
+      'task.state.failed': 'Failed',
+      'task.state.cancelled': 'Interrupted',
+      'task.duration': 'took {time}',
+      'task.positive': 'Positive prompt',
+      'task.negative': 'Negative prompt',
+      'task.images': 'Images · {n}',
+      'task.noImages': 'This task produced no images',
+      'task.noPrompt': 'This task\'s prompt could not be read',
+      'task.copy': 'Copy',
+      'task.copied': 'Copied',
+      'task.copyFail': 'Copy failed',
+      'task.close': 'Close',
+      'task.loading': 'Loading…',
+      'task.loadFail': 'Could not load',
     };
 
     function fill(text, values) {
@@ -262,6 +338,101 @@ window.__ModuleLoader__.load({
       '.cfp-tag{font-size:10px;letter-spacing:.02em;padding:0 5px;height:14px;border-radius:4px;' +
       'border:0.5px dashed var(--dsw-alias-border-l2);display:inline-flex;align-items:center}' +
       '.cfp-error{color:var(--dsw-alias-state-error-primary)}' +
+      // --- queue toggle ---------------------------------------------------
+      // The divider is a plain 1x12 rule, NOT a border on the toggle: a border
+      // would sit flush against the button and read as part of it, while the
+      // four-pixel margins are what make it a separator between two controls.
+      '.cfp-divider{flex:0 0 auto;align-self:center;width:1px;height:12px;margin:0 4px;' +
+      'background:var(--dsw-alias-border-l1)}' +
+      // Same geometry and hover as .cfp-pin, so the two buttons read as a pair.
+      '.cfp-toggle{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;' +
+      'width:16px;height:16px;padding:0;margin:0;border:0;border-radius:4px;' +
+      'background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;' +
+      'opacity:.6;transition:opacity .15s ease,color .15s ease,background .15s ease}' +
+      '.cfp-root:hover .cfp-toggle,.cfp-toggle[data-open="true"]{opacity:1}' +
+      '.cfp-toggle:hover,.cfp-toggle[data-open="true"]{color:var(--cfp-accent,#4d6bfe)}' +
+      '.cfp-toggleIcon{display:block;pointer-events:none;transition:transform .15s ease}' +
+      '.cfp-toggle[data-open="true"] .cfp-toggleIcon{transform:rotate(180deg)}' +
+      // --- queue panel ----------------------------------------------------
+      // Fixed like the chip, so it can be positioned against the viewport and
+      // is not clipped by the chip's max-width or its 24px height.
+      '.cfp-panel{position:fixed;z-index:2147483001;width:340px;max-height:min(60vh,420px);' +
+      'display:flex;flex-direction:column;border:0.5px solid var(--dsw-alias-border-l1);' +
+      'border-radius:10px;background:var(--dsw-alias-bg-overlay);' +
+      'box-shadow:0 10px 32px rgba(0,0,0,.18);overflow:hidden;font-size:12px;' +
+      'pointer-events:auto;user-select:text}' +
+      '.cfp-panelScroll{overflow-y:auto;padding:4px 0 2px;overscroll-behavior:contain}' +
+      '.cfp-group+.cfp-group{border-top:1px solid var(--dsw-alias-border-l1)}' +
+      '.cfp-groupHead{display:flex;align-items:center;gap:6px;padding:7px 12px 5px;' +
+      'font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;' +
+      'color:var(--dsw-alias-label-tertiary)}' +
+      '.cfp-groupCount{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums}' +
+      '.cfp-qrow{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;min-height:30px}' +
+      '.cfp-qrow:hover{background:var(--dsw-alias-bg-layer-2)}' +
+      '.cfp-qdot{width:6px;height:6px;border-radius:50%;flex:0 0 auto;' +
+      'background:var(--dsw-alias-state-idle-primary,#9aa3af)}' +
+      '.cfp-qdot[data-tone="running"]{background:var(--dsw-alias-state-success-primary,#22c55e)}' +
+      '.cfp-qdot[data-tone="pending"]{background:var(--dsw-alias-state-warn-primary,#eab308)}' +
+      '.cfp-qdot[data-tone="failed"]{background:var(--dsw-alias-state-error-primary,#e5484d)}' +
+      '.cfp-qtext{display:flex;align-items:baseline;gap:6px;min-width:0;flex:1;' +
+      'overflow:hidden;white-space:nowrap}' +
+      '.cfp-qname{color:var(--dsw-alias-label-primary);font-weight:500;flex:0 0 auto}' +
+      '.cfp-qmeta{color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;' +
+      'overflow:hidden;text-overflow:ellipsis}' +
+      '.cfp-qbtn{flex:0 0 auto;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;' +
+      'background:transparent;color:var(--dsw-alias-label-secondary);font-family:inherit;' +
+      'font-size:11px;line-height:1;padding:4px 8px;cursor:pointer;opacity:.75;' +
+      'transition:opacity .15s ease,color .15s ease,border-color .15s ease}' +
+      '.cfp-qbtn:hover{opacity:1;color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +
+      '.cfp-qempty{padding:22px 12px;text-align:center;' +
+      'color:var(--dsw-alias-label-tertiary);font-size:12px}' +
+      '.cfp-panelFoot{padding:6px 12px;border-top:1px solid var(--dsw-alias-border-l1);' +
+      'background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary);' +
+      'font-size:10.5px;line-height:15px}' +
+      // --- task dialog ----------------------------------------------------
+      '.cfp-mask{position:fixed;inset:0;z-index:2147483002;display:flex;align-items:center;' +
+      'justify-content:center;background:rgba(0,0,0,.42);pointer-events:auto}' +
+      '.cfp-modal{width:min(92vw,520px);max-height:min(84vh,620px);display:flex;flex-direction:column;' +
+      'border:0.5px solid var(--dsw-alias-border-l1);border-radius:12px;' +
+      'background:var(--dsw-alias-bg-overlay);box-shadow:0 18px 48px rgba(0,0,0,.32);' +
+      'overflow:hidden;font-size:12px}' +
+      '.cfp-modalHead{display:flex;align-items:center;gap:8px;padding:12px 14px;' +
+      'border-bottom:1px solid var(--dsw-alias-border-l1)}' +
+      '.cfp-modalTitle{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}' +
+      '.cfp-modalState{font-size:11px;color:var(--dsw-alias-label-tertiary);' +
+      'font-variant-numeric:tabular-nums}' +
+      '.cfp-modalClose{margin-left:auto;width:22px;height:22px;display:inline-flex;' +
+      'align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;' +
+      'color:var(--dsw-alias-label-tertiary);cursor:pointer;font-size:15px;line-height:1;' +
+      'font-family:inherit;padding:0}' +
+      '.cfp-modalClose:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}' +
+      '.cfp-modalBody{overflow-y:auto;padding:12px 14px 16px;display:flex;' +
+      'flex-direction:column;gap:14px;overscroll-behavior:contain}' +
+      '.cfp-sec{display:flex;flex-direction:column;gap:6px}' +
+      '.cfp-secHead{display:flex;align-items:center;gap:8px}' +
+      '.cfp-secTitle{font-size:11px;font-weight:600;letter-spacing:.03em;' +
+      'color:var(--dsw-alias-label-tertiary)}' +
+      '.cfp-copy{margin-left:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;' +
+      'background:transparent;color:var(--dsw-alias-label-tertiary);font-family:inherit;' +
+      'font-size:10.5px;padding:2px 7px;cursor:pointer}' +
+      '.cfp-copy:hover{color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +
+      // Prompts are arbitrary user text: keep the newlines, wrap long tokens, and
+      // cap the height so one enormous prompt cannot push the images off-screen.
+      '.cfp-prompt{margin:0;padding:9px 10px;border:1px solid var(--dsw-alias-border-l1);' +
+      'border-radius:8px;background:var(--dsw-alias-bg-layer-2);' +
+      'color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12px;line-height:1.6;' +
+      'white-space:pre-wrap;word-break:break-word;max-height:170px;overflow-y:auto}' +
+      '.cfp-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}' +
+      '.cfp-thumb{position:relative;aspect-ratio:1/1;border:1px solid var(--dsw-alias-border-l1);' +
+      'border-radius:8px;overflow:hidden;background:var(--dsw-alias-bg-layer-2);' +
+      'cursor:zoom-in;padding:0}' +
+      '.cfp-thumb img{width:100%;height:100%;object-fit:cover;display:block}' +
+      '.cfp-thumbBadge{position:absolute;left:4px;bottom:4px;padding:1px 5px;border-radius:4px;' +
+      'background:rgba(0,0,0,.55);color:#fff;font-size:9.5px;line-height:14px}' +
+      '.cfp-noImages{padding:14px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;' +
+      'text-align:center;color:var(--dsw-alias-label-tertiary);font-size:11.5px}' +
+      '.cfp-modalNote{padding:10px 0 0;color:var(--dsw-alias-label-tertiary);' +
+      'font-size:11px;line-height:16px}' +
       '@media (max-width:900px){.cfp-label{display:none}.cfp-meta{display:none}}' +
       '@media (prefers-reduced-motion: reduce){.cfp-fill::after,.cfp-indeterminate,.cfp-root[data-live="true"] .cfp-dot{animation:none}' +
       '.cfp-fill{transition:none}}';
@@ -567,8 +738,11 @@ window.__ModuleLoader__.load({
 
       function onPointerDown(event) {
         if (locked) return;
-        // Never start a drag from the lock button.
-        if (event.target && event.target.closest && event.target.closest('.cfp-pin')) return;
+        // Never start a drag from a control. The pin and the queue toggle both
+        // mark themselves; without this, pressing either one dragged the chip
+        // instead of activating the button.
+        if (event.target && event.target.closest &&
+            event.target.closest('.cfp-pin, [data-cfp-nodrag="true"]')) return;
         if (event.button !== undefined && event.button !== 0) return;
 
         var chip = chipRef.current;
@@ -647,11 +821,476 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // ------------------------------------------------------------ task queue
+    //
+    // Two surfaces, both managed by one hook so they cannot disagree:
+    //   - a panel listing running / queued / finished tasks
+    //   - a dialog showing one task's prompts and images
+    //
+    // The panel's rows come from the snapshot (`queue`, ids and small numbers
+    // only); the dialog's content is fetched per task when it opens, because a
+    // prompt can be thousands of characters and the snapshot is re-sent every
+    // 400 ms.
+
+    var API_TASK = '/comfy-progress/api/task';
+    var API_IMAGE = '/comfy-progress/api/image';
+    var PANEL_WIDTH = 340;
+    var PANEL_GAP = 8;
+
+    /**
+     * Where to draw the panel, in viewport coordinates.
+     *
+     * Anchored to the chip's left edge, below it — and flipped above when there
+     * is not enough room, which is the common case once the chip has been
+     * dragged near the bottom of the window (its default seat).
+     */
+    function panelPosition(chipRect, panelHeight) {
+      var vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      var vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      var height = panelHeight || 0;
+      if (!chipRect) return { left: 8, top: 64, maxHeight: Math.min(vh - 80, 420) };
+
+      var left = chipRect.left;
+      // Keep the panel inside the window even when the chip is at an edge.
+      left = Math.max(4, Math.min(left, Math.max(4, vw - PANEL_WIDTH - 4)));
+
+      var below = chipRect.bottom + PANEL_GAP;
+      var above = chipRect.top - PANEL_GAP - height;
+      var fitsBelow = below + height <= vh - 4;
+      var top = fitsBelow || above < 4 ? below : above;
+
+      // An estimate before the panel has rendered: leave room for the chip and
+      // the window margins on whichever side we chose.
+      var room = top === below ? vh - top - 4 : chipRect.top - PANEL_GAP - 4;
+      return { left: left, top: Math.max(4, top), maxHeight: Math.max(120, Math.min(room, 420)) };
+    }
+
+    function useQueuePanel(t, snap) {
+      var openState = React.useState(false);
+      var open = openState[0];
+      var setOpen = openState[1];
+
+      var activeState = React.useState(null);
+      var active = activeState[0];
+      var setActive = activeState[1];
+
+      var chipState = React.useState(null);
+      var chipRect = chipState[0];
+      var setChipRect = chipState[1];
+
+      var rows = snap && Array.isArray(snap.queue) ? snap.queue : [];
+      var historyOk = !snap || snap.historyOk !== false;
+
+      // Split the flat snapshot list into the three sections the panel shows.
+      // `index` is the 1-based queue position ComfyUI's own heap assigned.
+      var running = [];
+      var pending = [];
+      var finished = [];
+      for (var i = 0; i < rows.length; i += 1) {
+        var row = rows[i];
+        if (!row || !row.id) continue;
+        if (row.state === 'running') running.push(row);
+        else if (row.state === 'pending') pending.push(row);
+        else finished.push(row);
+      }
+
+      // Re-anchor on every open, and on resize while open: the chip can be
+      // dragged while the panel is up, so the rect must be re-read rather than
+      // captured once.
+      React.useEffect(function () {
+        if (!open) return undefined;
+        function measure() {
+          try {
+            var chip = document.querySelector('.cfp-root');
+            if (chip && chip.getBoundingClientRect) {
+              var r = chip.getBoundingClientRect();
+              setChipRect({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+            }
+          } catch (error) { /* measurement is best-effort */ }
+        }
+        measure();
+        window.addEventListener('resize', measure);
+        return function () { window.removeEventListener('resize', measure); };
+      }, [open]);
+
+      // Outside click and Escape. Listeners live only while the panel is open,
+      // so a closed panel costs nothing.
+      React.useEffect(function () {
+        if (!open) return undefined;
+        function onPointerDown(event) {
+          var target = event.target;
+          if (!target || !target.closest) return;
+          // The toggle handles its own click; ignoring it here avoids a
+          // close-then-reopen flicker on every toggle press.
+          if (target.closest('.cfp-toggle')) return;
+          if (target.closest('.cfp-panel')) return;
+          setOpen(false);
+        }
+        function onKeyDown(event) {
+          if (event.key === 'Escape') setOpen(false);
+        }
+        // `mousedown`, not `click`: the chip's drag starts on pointerdown, so a
+        // drag that begins outside should dismiss the panel immediately.
+        document.addEventListener('mousedown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return function () {
+          document.removeEventListener('mousedown', onPointerDown);
+          document.removeEventListener('keydown', onKeyDown);
+        };
+      }, [open]);
+
+      function toggle() {
+        setOpen(function (value) { return !value; });
+      }
+
+      function close() {
+        setOpen(false);
+      }
+
+      return {
+        open: open,
+        toggle: toggle,
+        close: close,
+        rows: rows,
+        running: running,
+        pending: pending,
+        finished: finished,
+        historyOk: historyOk,
+        chipRect: chipRect,
+        active: active,
+        setActive: setActive,
+      };
+    }
+
+    /** One row of the queue panel. */
+    function QueueRow(props) {
+      var t = props.t;
+      var row = props.row;
+      var onOpen = props.onOpen;
+
+      var state = row.state;
+      var tone = state === 'running' ? 'running' : state === 'pending' ? 'pending' : state === 'failed' ? 'failed' : 'finished';
+
+      var name;
+      var meta;
+      if (state === 'running') {
+        name = t('queue.group.running');
+        meta = '';
+      } else if (state === 'pending') {
+        // The queue position is the only identifying information a pending task
+        // has — prompts are deliberately not in the snapshot.
+        name = Number.isFinite(row.index) ? fill(t('queue.pendingIndex'), { n: row.index }) : '';
+        meta = t('queue.pendingLabel');
+      } else {
+        var duration = formatDuration(row.durationMs);
+        if (state === 'failed') {
+          name = t('task.state.failed');
+          meta = duration ? fill(t('queue.failedMeta'), { time: duration }) : '';
+        } else if (state === 'cancelled') {
+          name = t('task.state.cancelled');
+          meta = duration ? fill(t('queue.cancelledMeta'), { time: duration }) : '';
+        } else {
+          name = t('task.state.finished');
+          meta = duration ? fill(t('queue.finishedMeta'), { time: duration }) : '';
+        }
+      }
+
+      return h('div', { className: 'cfp-qrow' },
+        h('span', { className: 'cfp-qdot', 'data-tone': tone }),
+        h('span', { className: 'cfp-qtext' },
+          name ? h('span', { className: 'cfp-qname' }, name) : null,
+          meta ? h('span', { className: 'cfp-qmeta' }, meta) : null
+        ),
+        h('button', {
+          className: 'cfp-qbtn',
+          type: 'button',
+          onClick: function (event) {
+            event.stopPropagation();
+            onOpen(row.id, state);
+          },
+        }, t('queue.view'))
+      );
+    }
+
+    /** The dropdown panel: three sections, or an empty state. */
+    function QueuePanel(props) {
+      var t = props.t;
+      var queue = props.queue;
+
+      var position = panelPosition(queue.chipRect, 0);
+
+      var sections = [];
+      var groups = [
+        { key: 'running', label: t('queue.group.running'), rows: queue.running },
+        { key: 'pending', label: t('queue.group.pending'), rows: queue.pending },
+        { key: 'finished', label: t('queue.group.finished'), rows: queue.finished },
+      ];
+      for (var g = 0; g < groups.length; g += 1) {
+        var group = groups[g];
+        if (!group.rows.length) continue;
+        var childRows = [];
+        for (var i = 0; i < group.rows.length; i += 1) {
+          childRows.push(h(QueueRow, {
+            key: group.key + ':' + group.rows[i].id,
+            t: t,
+            row: group.rows[i],
+            onOpen: props.onOpenTask,
+          }));
+        }
+        sections.push(h('div', { className: 'cfp-group', key: group.key },
+          h('div', { className: 'cfp-groupHead' },
+            group.label,
+            h('span', { className: 'cfp-groupCount' }, String(group.rows.length))
+          ),
+          childRows
+        ));
+      }
+
+      var body;
+      if (sections.length) {
+        body = h('div', { className: 'cfp-panelScroll' }, sections);
+      } else {
+        body = h('div', { className: 'cfp-qempty' },
+          queue.historyOk ? t('queue.empty') : t('queue.unavailable'));
+      }
+
+      return h('div', {
+        className: 'cfp-panel',
+        style: {
+          left: Math.round(position.left) + 'px',
+          top: Math.round(position.top) + 'px',
+          maxHeight: Math.round(position.maxHeight) + 'px',
+        },
+        role: 'dialog',
+        'aria-label': t('queue.toggle'),
+      },
+        body,
+        h('div', { className: 'cfp-panelFoot' }, t('queue.readonly'))
+      );
+    }
+
+    /** Copy text without a visible temp input; falls back to execCommand. */
+    function copyText(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return false; });
+        }
+      } catch (error) { /* fall through */ }
+      return Promise.resolve(false);
+    }
+
+    /**
+     * One task's details: prompts, timing, and images.
+     *
+     * Fetched when mounted, because the snapshot deliberately carries none of
+     * this. A pending or running task returns prompts but no images, and a
+     * workflow with no negative conditioning returns `negativeMissing`, which
+     * hides the whole section rather than rendering an empty box.
+     */
+    function TaskDialog(props) {
+      var t = props.t;
+      var taskId = props.taskId;
+      var initialState = props.initialState;
+      var onClose = props.onClose;
+
+      var state = React.useState({ loading: true, error: '', task: null });
+      var view = state[0];
+      var setView = state[1];
+
+      var copyState = React.useState('');
+      var copyNote = copyState[0];
+      var setCopyNote = copyState[1];
+
+      var closeRef = React.useRef(null);
+
+      React.useEffect(function () {
+        var disposed = false;
+        setView({ loading: true, error: '', task: null });
+        fetch(API_TASK + '?id=' + encodeURIComponent(taskId), {
+          headers: { accept: 'application/json' },
+          cache: 'no-store',
+        })
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.json();
+          })
+          .then(function (data) {
+            if (disposed) return;
+            if (!data || !data.ok || !data.task) throw new Error((data && data.error) || 'bad payload');
+            setView({ loading: false, error: '', task: data.task });
+          })
+          .catch(function () {
+            if (disposed) return;
+            setView({ loading: false, error: t('task.loadFail'), task: null });
+          });
+        return function () { disposed = true; };
+      }, [taskId]);
+
+      // Focus the close button on open so Escape and Enter both work from the
+      // keyboard without hunting for a target, and lock the page behind it.
+      React.useEffect(function () {
+        var previous = null;
+        try {
+          previous = document.body.style.overflow;
+          document.body.style.overflow = 'hidden';
+        } catch (error) { /* not fatal */ }
+        var timer = setTimeout(function () {
+          try { if (closeRef.current && closeRef.current.focus) closeRef.current.focus(); } catch (error) { /* ignore */ }
+        }, 0);
+        return function () {
+          clearTimeout(timer);
+          try { document.body.style.overflow = previous || ''; } catch (error) { /* ignore */ }
+        };
+      }, []);
+
+      function onCopy(text) {
+        copyText(text).then(function (ok) {
+          setCopyNote(ok ? t('task.copied') : t('task.copyFail'));
+          setTimeout(function () { setCopyNote(''); }, 1600);
+        });
+      }
+
+      function onKeyDown(event) {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          onClose();
+        }
+      }
+
+      var task = view.task;
+      var stateName = t('task.state.' + (initialState === 'running' ? 'running' : initialState === 'pending' ? 'pending' : initialState === 'failed' ? 'failed' : initialState === 'cancelled' ? 'cancelled' : 'finished'));
+      var duration = task ? formatDuration(task.durationMs) : null;
+      var headMeta = duration ? fill(t('task.duration'), { time: duration }) : '';
+
+      var body = [];
+      if (view.loading) {
+        body.push(h('div', { className: 'cfp-noImages', key: 'loading' }, t('task.loading')));
+      } else if (view.error) {
+        body.push(h('div', { className: 'cfp-noImages', key: 'error' }, view.error));
+      } else if (task) {
+        if (task.positive) {
+          body.push(h('div', { className: 'cfp-sec', key: 'positive' },
+            h('div', { className: 'cfp-secHead' },
+              h('span', { className: 'cfp-secTitle' }, t('task.positive')),
+              h('button', {
+                className: 'cfp-copy', type: 'button',
+                onClick: function () { onCopy(task.positive); },
+              }, copyNote || t('task.copy'))
+            ),
+            h('pre', { className: 'cfp-prompt' }, task.positive)
+          ));
+        } else {
+          body.push(h('div', { className: 'cfp-noImages', key: 'noprompt' }, t('task.noPrompt')));
+        }
+
+        // A workflow with no negative conditioning hides this section entirely.
+        // Rendering an empty labelled box would suggest the feature is broken.
+        if (!task.negativeMissing && task.negative) {
+          body.push(h('div', { className: 'cfp-sec', key: 'negative' },
+            h('div', { className: 'cfp-secHead' },
+              h('span', { className: 'cfp-secTitle' }, t('task.negative')),
+              h('button', {
+                className: 'cfp-copy', type: 'button',
+                onClick: function () { onCopy(task.negative); },
+              }, copyNote || t('task.copy'))
+            ),
+            h('pre', { className: 'cfp-prompt' }, task.negative)
+          ));
+        }
+
+        // Images exist only once a job has finished. A queued task shows no
+        // image section at all rather than a "no images yet" placeholder.
+        if (initialState !== 'pending' && initialState !== 'running') {
+          if (task.images && task.images.length) {
+            var cells = [];
+            for (var i = 0; i < task.images.length; i += 1) {
+              cells.push(h('button', {
+                className: 'cfp-thumb',
+                type: 'button',
+                key: 'img' + i,
+                title: task.images[i].filename,
+                onClick: function (index) {
+                  return function () {
+                    try {
+                      window.open(API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + index, '_blank', 'noopener');
+                    } catch (error) { /* popup blocked; the thumbnail still shows */ }
+                  };
+                }(i),
+              },
+                // The proxy is same-origin, so this load is not affected by how
+                // ComfyUI was launched or by a page-level CSP.
+                h('img', {
+                  src: API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + i,
+                  alt: fill(t('task.images'), { n: i + 1 }),
+                  loading: 'lazy',
+                  onError: function (event) {
+                    // The file may have been deleted since the job ran; hide the
+                    // cell rather than leaving a broken-image glyph.
+                    try {
+                      var cell = event.target && event.target.closest ? event.target.closest('.cfp-thumb') : null;
+                      if (cell) cell.style.display = 'none';
+                    } catch (error) { /* ignore */ }
+                  },
+                }),
+                h('span', { className: 'cfp-thumbBadge' }, String(i + 1))
+              ));
+            }
+            body.push(h('div', { className: 'cfp-sec', key: 'images' },
+              h('div', { className: 'cfp-secHead' },
+                h('span', { className: 'cfp-secTitle' }, fill(t('task.images'), { n: task.images.length }))
+              ),
+              h('div', { className: 'cfp-grid' }, cells)
+            ));
+          } else {
+            body.push(h('div', { className: 'cfp-sec', key: 'noimages' },
+              h('div', { className: 'cfp-noImages' }, t('task.noImages'))
+            ));
+          }
+        }
+      }
+
+      return h('div', {
+        className: 'cfp-mask',
+        onMouseDown: function (event) {
+          // Only the backdrop itself closes: a drag that starts inside the card
+          // and ends on the mask must not dismiss it.
+          if (event.target === event.currentTarget) onClose();
+        },
+        onKeyDown: onKeyDown,
+      },
+        h('div', {
+          className: 'cfp-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': t('task.title'),
+        },
+          h('div', { className: 'cfp-modalHead' },
+            h('span', { className: 'cfp-modalTitle' }, t('task.title')),
+            h('span', { className: 'cfp-modalState' }, headMeta ? stateName + ' · ' + headMeta : stateName),
+            h('button', {
+              className: 'cfp-modalClose',
+              type: 'button',
+              ref: closeRef,
+              title: t('task.close'),
+              'aria-label': t('task.close'),
+              onClick: onClose,
+            }, '\u2715')
+          ),
+          h('div', { className: 'cfp-modalBody' }, body)
+        )
+      );
+    }
+
     function ProgressRow(props) {
       var t = props.t;
       var state = useSnapshot();
       var snap = state.snap;
       var failed = state.failed;
+
+      // Queue panel + task dialog state. Owned here rather than in a separate
+      // slot: the panel is anchored to the chip's own rect, and both surfaces
+      // must disappear together when the chip does (hide-when-idle).
+      var queue = useQueuePanel(t, snap);
 
       var status = failed && !snap ? 'offline' : snap && snap.status ? snap.status : 'offline';
       if (snap && snap.status === 'offline' && failed) status = 'offline';
@@ -919,6 +1558,39 @@ window.__ModuleLoader__.load({
           h('span', { className: 'cfp-percent', style: { color: accent } }, Math.round(percent) + '%'),
           metaNodes.length ? h('span', { className: 'cfp-meta' }, metaNodes) : null,
           pills,
+          // A one-pixel rule, then the queue toggle, then the pin. The divider
+          // is its own element rather than a border so it keeps equal air on
+          // both sides; `data-cfp-nodrag` keeps a press on either control from
+          // starting a drag of the whole chip.
+          h('span', { className: 'cfp-divider', 'aria-hidden': 'true' }),
+          h('button', {
+            className: 'cfp-toggle',
+            type: 'button',
+            'data-cfp-nodrag': 'true',
+            'data-open': queue.open ? 'true' : 'false',
+            title: t('queue.toggle'),
+            'aria-label': t('queue.toggle'),
+            'aria-expanded': queue.open ? 'true' : 'false',
+            onPointerDown: function (event) { event.stopPropagation(); },
+            onClick: function (event) {
+              event.stopPropagation();
+              queue.toggle();
+            },
+          }, h('svg', {
+            className: 'cfp-toggleIcon',
+            viewBox: '0 0 24 24',
+            width: 13,
+            height: 13,
+            'aria-hidden': 'true',
+            focusable: 'false',
+          }, h('path', {
+            d: 'M6 9.5 12 15.5 18 9.5',
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-width': 2,
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+          }))),
           h('button', {
             className: 'cfp-pin',
             type: 'button',
@@ -960,7 +1632,32 @@ window.__ModuleLoader__.load({
               })
             )
           ))
-        )
+        ),
+        // The panel and the dialog are siblings of the chip, not children of it:
+        // the chip is `overflow`-sized to a 24px pill and sits at z-index
+        // 2147483000, so a nested popover would be clipped and would inherit the
+        // chip's stacking context. Both are `position: fixed` and positioned in
+        // viewport coordinates, exactly like the chip itself.
+        queue.open
+          ? h(QueuePanel, {
+              key: 'panel',
+              t: t,
+              queue: queue,
+              onOpenTask: function (id, taskState) {
+                queue.setActive({ id: id, state: taskState });
+                queue.close();
+              },
+            })
+          : null,
+        queue.active
+          ? h(TaskDialog, {
+              key: 'dialog',
+              t: t,
+              taskId: queue.active.id,
+              initialState: queue.active.state,
+              onClose: function () { queue.setActive(null); },
+            })
+          : null
       );
     }
 
@@ -1220,6 +1917,12 @@ window.__ModuleLoader__.load({
               type: 'number', className: 'cfps-number', min: 0, max: 300000, step: 500,
               value: eff.showFinishedMs, 'aria-label': t('settings.showFinishedMs'),
               onChange: function (e) { commit({ showFinishedMs: Number(e.target.value) }); },
+            })),
+          cfpControlRow('historyCount', t('settings.historyCount'), t('settings.historyCount.hint'),
+            h('input', {
+              type: 'number', className: 'cfps-number', min: 0, max: 50, step: 1,
+              value: eff.historyCount, 'aria-label': t('settings.historyCount'),
+              onChange: function (e) { commit({ historyCount: Number(e.target.value) }); },
             }))
         ]),
 

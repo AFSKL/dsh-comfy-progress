@@ -1,15 +1,16 @@
 {
   "name": "@local/dsh-comfy-progress",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Draggable ComfyUI generation progress overlay for DeepSeek Harness: live percent, current stage, seconds per step, ETA, and total elapsed.",
+  "description": "ComfyUI generation progress and task queue overlay for DeepSeek Harness: live percent, current stage, seconds per step, ETA, elapsed time, plus a dropdown listing running, queued and finished tasks with their prompts and images.",
   "keywords": [
     "dsh",
     "deepseek-harness",
     "comfyui",
     "plugin",
-    "progress"
+    "progress",
+    "queue"
   ],
   "repository": {
     "type": "git",
@@ -30,6 +31,7 @@
     "client.js",
     "cordis.patch.yml",
     "lib/pure.js",
+    "lib/tasks.js",
     "locale/*.json",
     "icon.svg",
     "README.md",
