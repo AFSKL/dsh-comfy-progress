@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({
       'pin.lock': '锁定位置（锁定后不可拖动）',
       'pin.unlock': '解锁位置（可拖动）',
       'settings.resetPosition': '重置进度条位置',
+      'settings.resetPositionOk': '已重置位置',
       'settings.position': '位置',
       'settings.position.hint': '直接拖动进度条即可移动；点它右侧的小锁可以固定，防止误碰。位置会记住。',
       'settings.position.free': '未拖动过（默认位置）',
@@ -174,6 +175,7 @@ window.__ModuleLoader__.load({
       'pin.lock': 'Lock position (drag disabled)',
       'pin.unlock': 'Unlock position (drag enabled)',
       'settings.resetPosition': 'Reset the bar position',
+      'settings.resetPositionOk': 'Position reset',
       'settings.position': 'Position',
       'settings.position.hint': 'Drag the bar itself to move it; the small lock on its right pins it so it cannot be nudged. The spot is remembered.',
       'settings.position.free': 'Never dragged (default spot)',
@@ -735,16 +737,17 @@ window.__ModuleLoader__.load({
             var chip = chipRef.current;
             if (chip && chip.getBoundingClientRect) {
               var r = chip.getBoundingClientRect();
-              setStored(function (prev) {
-                var next = {
-                  x: r.left,
-                  y: r.top,
-                  locked: !!(prev && prev.locked),
-                  anchor: makeAnchor(r.left, r.top),
-                };
-                writeStoredPosition(next);
-                return next;
-              });
+              // Build the record and persist it outside the updater. An updater
+              // must be pure; React can run it more than once per update, and a
+              // storage write inside one fires on every speculative pass.
+              var next = {
+                x: r.left,
+                y: r.top,
+                locked: locked,
+                anchor: makeAnchor(r.left, r.top),
+              };
+              writeStoredPosition(next);
+              setStored(next);
             }
           } catch (error) { /* measurement is best-effort */ }
           setSize({ width: window.innerWidth, height: window.innerHeight });
@@ -811,6 +814,31 @@ window.__ModuleLoader__.load({
         writeStoredPosition(next);
       }
 
+      // Cleanup for the drag currently in progress.
+      //
+      // Listeners used to be added on every pointerdown and removed only by that
+      // drag's own `pointerup`. If a pointerup never arrived — released over the
+      // window edge, over the desktop, or after `setPointerCapture` was refused —
+      // that drag's `pointermove` listener stayed attached forever, and the next
+      // drag added another. Each stale listener kept writing its own stale
+      // origin, so after a few drags several of them fought over the position
+      // and the chip could be pushed somewhere unclamped. Keeping one cleanup
+      // makes a new drag supersede any unfinished one.
+      var dragCleanup = React.useRef(null);
+
+      function stopDrag() {
+        var cleanup = dragCleanup.current;
+        dragCleanup.current = null;
+        if (typeof cleanup === 'function') {
+          try { cleanup(); } catch (error) { /* ignore */ }
+        }
+      }
+
+      // A drag must not outlive the component.
+      React.useEffect(function () {
+        return function () { stopDrag(); };
+      }, []);
+
       function onPointerDown(event) {
         if (locked) return;
         // Never start a drag from a control. The pin and the queue toggle both
@@ -827,6 +855,9 @@ window.__ModuleLoader__.load({
         var startY = event.clientY;
         var originX = rect.left;
         var originY = rect.top;
+
+        // Drop any drag that never finished before starting this one.
+        stopDrag();
 
         setDragging(true);
         if (chip.setPointerCapture && event.pointerId !== undefined) {
@@ -845,38 +876,52 @@ window.__ModuleLoader__.load({
         }
 
         function up() {
+          stopDrag();
           setDragging(false);
+          // Read the final position from the element rather than inside a state
+          // updater: an updater must be pure, and these used to call persist()
+          // (which writes localStorage) from inside one. React may invoke an
+          // updater more than once, so that wrote on every speculative pass.
+          var chipNow = chipRef.current;
+          var rectNow = chipNow && chipNow.getBoundingClientRect ? chipNow.getBoundingClientRect() : null;
+          if (rectNow) {
+            setPos({ x: rectNow.left, y: rectNow.top });
+            persist({
+              x: rectNow.left,
+              y: rectNow.top,
+              locked: locked,
+              anchor: makeAnchor(rectNow.left, rectNow.top),
+            });
+          }
+        }
+
+        function cleanup() {
           window.removeEventListener('pointermove', move);
           window.removeEventListener('pointerup', up);
           window.removeEventListener('pointercancel', up);
-          setPos(function (current) {
-            if (current) {
-              persist({
-                x: current.x,
-                y: current.y,
-                locked: locked,
-                anchor: makeAnchor(current.x, current.y),
-              });
-            }
-            return current;
-          });
+          window.removeEventListener('lostpointercapture', up);
+          setDragging(false);
         }
 
+        dragCleanup.current = cleanup;
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', up);
         window.addEventListener('pointercancel', up);
+        // Capture can be lost without a pointerup (the element is removed, the
+        // pointer leaves the browser). Treat that as release too.
+        window.addEventListener('lostpointercapture', up);
       }
 
       function toggleLock() {
-        setPos(function (current) {
-          var base = current || { x: 8, y: 8 };
-          persist({
-            x: base.x,
-            y: base.y,
-            locked: !locked,
-            anchor: makeAnchor(base.x, base.y),
-          });
-          return current;
+        // Same rule as `up()`: read current state outside the updater, then
+        // persist once. A side effect inside an updater runs on every
+        // speculative render React performs.
+        var base = pos || { x: SIDE_MARGIN, y: TOP_SAFE_INSET };
+        persist({
+          x: base.x,
+          y: base.y,
+          locked: !locked,
+          anchor: makeAnchor(base.x, base.y),
         });
       }
 
@@ -885,6 +930,19 @@ window.__ModuleLoader__.load({
         writeStoredPosition(null);
         setStored(null);
       }
+
+      // The Settings page lives in a different slot and cannot call this hook, so
+      // it signals through a window event instead of reloading the page. Listen
+      // only while mounted; the listener is cheap and must not outlive the chip.
+      React.useEffect(function () {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+        var RESET_EVENT = 'dsh-comfy-progress:reset-position';
+        function onReset() {
+          resetPosition();
+        }
+        window.addEventListener(RESET_EVENT, onReset);
+        return function () { window.removeEventListener(RESET_EVENT, onReset); };
+      }, []);
 
       return {
         pos: pos,
@@ -1451,7 +1509,13 @@ window.__ModuleLoader__.load({
       if (snap && snap.status === 'offline' && failed) status = 'offline';
 
       var hideWhenIdle = !!(snap && snap.hideWhenIdle);
-      if (hideWhenIdle && (status === 'idle' || status === 'offline')) return null;
+      // NOTE: this decision is applied at the RETURN, not here. Returning early
+      // from this point would skip the hooks below (`useChipPosition`, the refs,
+      // the diagnostics effect) and change how many hooks run between renders.
+      // React tears the component down when that happens, and because this
+      // component owns a `position: fixed` element that only a remount can
+      // re-place, the symptom is the chip vanishing until the page is reloaded.
+      var idleHidden = hideWhenIdle && (status === 'idle' || status === 'offline');
 
       var stages = snap && Array.isArray(snap.stages) ? snap.stages : [];
       var stageIndex = snap && Number.isFinite(snap.stageIndex) ? snap.stageIndex : 0;
@@ -1660,6 +1724,11 @@ window.__ModuleLoader__.load({
           clearTimeout(timer);
         };
       }, [accent, dotColor, status, stages.length, stageIndex]);
+
+      // Hidden-when-idle is applied here, after every hook has run, so the hook
+      // count is identical on every render. The panel and dialog are siblings
+      // and must disappear with the chip.
+      if (idleHidden) return null;
 
       // The dock only reserves a little vertical space; the chip itself is
       // position:fixed so it can be dragged anywhere in the window.
@@ -2073,8 +2142,23 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'cfps-btn',
                 onClick: function () {
-                  try { localStorage.removeItem('dsh-comfy-progress:position'); } catch (error) { /* ignore */ }
-                  if (typeof window !== 'undefined') window.location.reload();
+                  // Reset only the chip's position. This used to call
+                  // window.location.reload(), which tore down and rebuilt the
+                  // entire DSH UI just to move one element — the user described
+                  // it as "the whole thing refreshes like the unlag plugin".
+                  //
+                  // The Settings page cannot reach the chip's state directly, so
+                  // it drops the stored position and signals through a window
+                  // event; the chip listens and re-seats itself.
+                  try {
+                    if (typeof localStorage !== 'undefined') localStorage.removeItem(POS_KEY);
+                  } catch (error) { /* private mode: nothing to clear */ }
+                  try {
+                    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                      window.dispatchEvent(new CustomEvent('dsh-comfy-progress:reset-position'));
+                    }
+                  } catch (error) { /* the position is still cleared on next load */ }
+                  setFeedback(t('settings.resetPositionOk'));
                 },
               }, t('settings.resetPosition'))
             ))

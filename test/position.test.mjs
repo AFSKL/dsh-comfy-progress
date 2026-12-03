@@ -204,3 +204,109 @@ test('closing a task dialog returns to the open panel', () => {
   assert.ok(/setActive\(null\)/.test(closePath), 'it clears the active task');
   assert.ok(/reopenAfterDialog\(\)/.test(closePath), 'and it restores the panel');
 });
+
+// --- hook ordering -----------------------------------------------------------
+//
+// React identifies hooks by call order. A component that returns before running
+// all of its hooks makes the count depend on state, and React then tears the
+// component down. This component owns a `position: fixed` element, so the
+// visible symptom is the chip disappearing until the page is reloaded — exactly
+// what "it vanishes after dragging a few times" turned out to be.
+
+test('no early return runs before the last hook', () => {
+  const rowStart = SRC.indexOf('function ProgressRow(');
+  assert.ok(rowStart > 0, 'ProgressRow exists');
+  const rowEnd = SRC.indexOf('function clampPercent(');
+  const row = SRC.slice(rowStart, rowEnd > rowStart ? rowEnd : rowStart + 12000);
+
+  // Every `return` that bails out of the component, and the position of the
+  // last hook call. A bail-out before the last hook is the bug.
+  const lastHook = Math.max(
+    row.lastIndexOf('React.useState('),
+    row.lastIndexOf('React.useEffect('),
+    row.lastIndexOf('React.useLayoutEffect('),
+    row.lastIndexOf('React.useRef('),
+  );
+  assert.ok(lastHook > 0, 'the row calls hooks');
+
+  const bail = /if\s*\([^)]*\)\s*return null;/g;
+  let m;
+  while ((m = bail.exec(row)) !== null) {
+    assert.ok(
+      m.index > lastHook,
+      `an early "return null" at offset ${m.index} runs before the last hook at ${lastHook}. ` +
+      'Move the decision below every hook, or the hook count changes between renders.',
+    );
+  }
+});
+
+test('a drag cannot leave its listeners behind', () => {
+  // Listeners were added per pointerdown and removed only by that drag's own
+  // pointerup. A pointerup that never arrived (released outside the window,
+  // lost capture) left a stale `pointermove` writing its old origin forever, and
+  // each new drag added another — several then fought over the position.
+  const hook = SRC.slice(SRC.indexOf('function useChipPosition'), SRC.indexOf('function ProgressRow'));
+  assert.ok(/dragCleanup/.test(hook), 'the in-flight drag is tracked');
+  assert.ok(/function stopDrag\(\)/.test(hook), 'there is one cleanup path');
+  assert.ok(
+    /dragCleanup\.current = cleanup/.test(hook),
+    'starting a drag records its cleanup',
+  );
+
+  const pointer = hook.slice(hook.indexOf('function onPointerDown'), hook.indexOf('function toggleLock'));
+  assert.ok(/stopDrag\(\)/.test(pointer), 'a new drag supersedes an unfinished one');
+  assert.ok(
+    /lostpointercapture/.test(pointer),
+    'losing pointer capture counts as release',
+  );
+
+  // And the drag must not outlive the component.
+  assert.ok(
+    /return function \(\) \{ stopDrag\(\); \}/.test(hook),
+    'unmounting cancels an in-progress drag',
+  );
+});
+
+test('no side effect runs inside a state updater', () => {
+  // `setPos(function (current) { ... persist(...) ... })` wrote localStorage
+  // from inside an updater. React may call an updater more than once per update,
+  // and it must stay pure.
+  const between = SRC.slice(
+    SRC.indexOf('function useChipPosition'),
+    SRC.indexOf('function ProgressRow'),
+  );
+  const updaters = [...between.matchAll(/set(?:Pos|Stored)\(function\s*\(([^)]*)\)\s*\{/g)];
+  for (const u of updaters) {
+    // Grab a rough extent of the updater body: up to the matching `});`
+    const start = u.index + u[0].length;
+    const end = between.indexOf('});', start);
+    const body = between.slice(start, end > start ? end : start + 500);
+    assert.ok(
+      !/writeStoredPosition\(|persist\(/.test(body),
+      `updater at offset ${u.index} writes storage; move the side effect out`,
+    );
+  }
+});
+
+test('resetting the position does not reload the page', () => {
+  // The reset button used to call window.location.reload(), which rebuilt the
+  // whole DSH UI to move one element.
+  //
+  // Match a real call, not the word appearing in a comment explaining the bug —
+  // strip whole-line `//` comments first.
+  const code = SRC.split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
+  assert.ok(
+    !/window\.location\.reload\(\)/.test(code),
+    'resetting must not reload the page',
+  );
+  // It clears storage and tells the chip through an event instead.
+  assert.ok(/dsh-comfy-progress:reset-position/.test(code), 'a reset event exists');
+  assert.ok(
+    /dispatchEvent\(new CustomEvent\('dsh-comfy-progress:reset-position'\)\)/.test(code),
+    'the settings page dispatches it',
+  );
+  assert.ok(
+    /addEventListener\(RESET_EVENT, onReset\)/.test(code),
+    'the chip listens for it',
+  );
+});
