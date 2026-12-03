@@ -384,7 +384,8 @@ window.__ModuleLoader__.load({
       // than assumed:
       //   bg-layer-1          #fff     / bluish-875   — a raised surface
       //   bg-layer-2          #fff     / bluish-850   — SAME as layer-1 in light
-      //   bg-overlay          #e9ecf2  / bluish-700   — a RECESSED grey, not white
+      //   bg-overlay          #e9ecf2  / bluish-700   — a deep grey, not white
+      //   bg-skeleton         black 4% / white 8%     — a translucent wash
       //   button-floating-hover #f1f3f5 / bluish-800  — the hover tint
       // The first cut used bg-overlay for the panel and bg-layer-2 for the row
       // hover, which inverted the pair: the panel came out grey and rows turned
@@ -392,9 +393,15 @@ window.__ModuleLoader__.load({
       // hover had no effect at all — it only looked like a flash because it
       // differed from the grey behind it.
       //
+      // bg-overlay then turned out to be too dark for the recessed fills: it is
+      // a high-contrast popover grey (#e9ecf2 against a white card), while the
+      // design wanted the faint wash a code block or a thumbnail bed carries.
+      // bg-skeleton is that wash and is translucent, so it composites correctly
+      // on any surface in either theme instead of being one fixed colour.
+      //
       // Fixed surface = layer-1 (a floating panel reads as the same material as
-      // the chip it hangs from), hover = button-floating-hover, and the recessed
-      // fills (prompt boxes, image placeholders, footer) = bg-overlay.
+      // the chip it hangs from), hover = button-floating-hover, recessed
+      // fills = bg-skeleton.
       '.cfp-panel{position:fixed;z-index:2147483001;width:340px;max-height:min(60vh,420px);' +
       'display:flex;flex-direction:column;border:0.5px solid var(--dsw-alias-border-l1);' +
       'border-radius:10px;background:var(--dsw-alias-bg-layer-1);' +
@@ -426,7 +433,7 @@ window.__ModuleLoader__.load({
       '.cfp-qempty{padding:22px 12px;text-align:center;' +
       'color:var(--dsw-alias-label-tertiary);font-size:12px}' +
       '.cfp-panelFoot{padding:6px 12px;border-top:1px solid var(--dsw-alias-border-l1);' +
-      'background:var(--dsw-alias-bg-overlay,#e9ecf2);color:var(--dsw-alias-label-tertiary);' +
+      'background:var(--dsw-alias-bg-skeleton,rgba(0,0,0,.04));color:var(--dsw-alias-label-tertiary);' +
       'font-size:10.5px;line-height:15px}' +
       // --- task dialog ----------------------------------------------------
       '.cfp-mask{position:fixed;inset:0;z-index:2147483002;display:flex;align-items:center;' +
@@ -455,10 +462,13 @@ window.__ModuleLoader__.load({
       'background:transparent;color:var(--dsw-alias-label-tertiary);font-family:inherit;' +
       'font-size:10.5px;padding:2px 7px;cursor:pointer}' +
       '.cfp-copy:hover{color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +
-      // Recessed fill: contrasts with the card in light mode (#e9ecf2 against
-      // #fff) and stays a step darker than the card in dark mode.
+      // Recessed fill: a faint wash that reads as "this is a well, not a card".
+      // `bg-skeleton` is translucent (black 4% / white 8%), so it composites on
+      // whatever it sits on instead of pinning one colour that has to be right
+      // in both themes. The earlier bg-overlay was a popover grey and read far
+      // too dark here.
       '.cfp-prompt{margin:0;padding:10px 11px;border:1px solid var(--dsw-alias-border-l1);' +
-      'border-radius:8px;background:var(--dsw-alias-bg-overlay,#e9ecf2);' +
+      'border-radius:8px;background:var(--dsw-alias-bg-skeleton,rgba(0,0,0,.04));' +
       'color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12px;line-height:1.6;' +
       'white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto;' +
       'overscroll-behavior:contain}' +
@@ -470,7 +480,7 @@ window.__ModuleLoader__.load({
       // as wide as the card and keep its own proportions.
       '.cfp-imgSingle{display:block;width:100%;max-height:420px;padding:0;' +
       'border:1px solid var(--dsw-alias-border-l1);border-radius:10px;' +
-      'background:var(--dsw-alias-bg-overlay,#e9ecf2);overflow:hidden;cursor:zoom-in;line-height:0}' +
+      'background:var(--dsw-alias-bg-skeleton,rgba(0,0,0,.04));overflow:hidden;cursor:zoom-in;line-height:0}' +
       '.cfp-imgSingle img{display:block;width:100%;height:auto;max-height:420px;object-fit:contain}' +
       // Cell proportions come from the image, not from the stylesheet: no
       // aspect-ratio here, and `height:auto` on the <img>. A 2:3 image fills a
@@ -479,7 +489,7 @@ window.__ModuleLoader__.load({
       // instead of stretching the short ones.
       '.cfp-thumb{position:relative;display:block;width:100%;padding:0;' +
       'border:1px solid var(--dsw-alias-border-l1);border-radius:10px;' +
-      'background:var(--dsw-alias-bg-overlay,#e9ecf2);overflow:hidden;' +
+      'background:var(--dsw-alias-bg-skeleton,rgba(0,0,0,.04));overflow:hidden;' +
       'cursor:zoom-in;line-height:0}' +
       '.cfp-thumb img{display:block;width:100%;height:auto}' +
       '.cfp-thumbBadge{position:absolute;left:5px;bottom:5px;padding:1px 5px;border-radius:4px;' +

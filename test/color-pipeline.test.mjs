@@ -259,7 +259,8 @@ test('images are rendered before the prompts', () => {
 //
 //   --dsw-alias-bg-layer-1           #fff      / bluish-875   (raised)
 //   --dsw-alias-bg-layer-2           #fff      / bluish-850   (same in light!)
-//   --dsw-alias-bg-overlay           #e9ecf2   / bluish-700   (recessed grey)
+//   --dsw-alias-bg-overlay           #e9ecf2   / bluish-700   (popover grey)
+//   --dsw-alias-bg-skeleton          black 4%  / white 8%     (translucent wash)
 //   --dsw-alias-button-floating-hover #f1f3f5  / bluish-800   (hover tint)
 //
 // The first cut used bg-overlay for the panel background and bg-layer-2 for the
@@ -267,6 +268,10 @@ test('images are rendered before the prompts', () => {
 // hover. And because layer-2 equals layer-1 in light mode, that hover was
 // invisible against a white panel — it only appeared to work because the panel
 // behind it was the wrong colour.
+//
+// Then bg-overlay proved too dark for the recessed fills: #e9ecf2 against a
+// white card is a popover, not the faint wash a code block carries. bg-skeleton
+// is that wash, and being translucent it composites correctly in both themes.
 
 /** Every `background:` or `background-color:` declaration and its selectors. */
 function surfaceDeclarations(source) {
@@ -289,9 +294,51 @@ test('the panel and the dialog are raised surfaces, not recessed ones', () => {
       /background:var\(--dsw-alias-bg-layer-1\)/.test(block),
       `the ${name} must use the raised layer-1 surface`,
     );
+    // Both of these are wrong for a floating surface, in opposite directions:
+    // bg-overlay is a mid grey, bg-layer-2 is indistinguishable from layer-1.
     assert.ok(
       !/background:var\(--dsw-alias-bg-overlay\)/.test(block),
-      `the ${name} must not use bg-overlay: it is a grey recessed fill in light mode`,
+      `the ${name} must not use bg-overlay: it is a popover grey in light mode`,
+    );
+    assert.ok(
+      !/background:var\(--dsw-alias-bg-layer-2\)/.test(block),
+      `the ${name} must not use bg-layer-2: it equals layer-1 in light mode`,
+    );
+  }
+});
+
+test('recessed fills use the faint wash, not the popover grey', () => {
+  // The prompt boxes and the thumbnail beds sit *inside* a card. bg-overlay
+  // (#e9ecf2) contrasted so hard against white that they read as separate
+  // panels; bg-skeleton is a translucent 4%/8% wash that composites on
+  // whatever it covers and therefore stays correct in both themes.
+  for (const selector of ['.cfp-prompt{', '.cfp-thumb{', '.cfp-imgSingle{']) {
+    const start = CSS.indexOf(selector);
+    assert.ok(start > 0, `${selector} exists`);
+    const block = CSS.slice(start, start + 400);
+    assert.ok(
+      /background:var\(--dsw-alias-bg-skeleton/.test(block),
+      `${selector} must use the translucent skeleton wash`,
+    );
+    assert.ok(
+      !/background:var\(--dsw-alias-bg-overlay/.test(block),
+      `${selector} must not use the popover grey: it is too dark for a recessed fill`,
+    );
+  }
+});
+
+test('a recessed fill has a literal fallback for a theme without the token', () => {
+  // Every var() here needs a value that parses on its own; a bare token that a
+  // future theme omits would leave the box transparent instead of faintly grey.
+  for (const selector of ['.cfp-prompt{', '.cfp-thumb{', '.cfp-imgSingle{', '.cfp-panelFoot{']) {
+    const start = CSS.indexOf(selector);
+    assert.ok(start > 0, `${selector} exists`);
+    const block = CSS.slice(start, start + 400);
+    const m = /background:var\(--dsw-alias-bg-skeleton,\s*([^)]+)\)/.exec(block);
+    assert.ok(m, `${selector} uses bg-skeleton with a fallback`);
+    assert.ok(
+      /rgba?\(/.test(m[1]),
+      `${selector} fallback "${m[1]}" must be a literal colour`,
     );
   }
 });
