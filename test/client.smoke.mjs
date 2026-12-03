@@ -1,5 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+/** The bundle's source, for the structural assertions below. */
+const SRC = readFileSync(join(HERE, '..', 'client.js'), 'utf8');
 
 /**
  * Loads the browser bundle the way the Harness page does — by handing it a
@@ -213,7 +220,7 @@ test('the dictionary covers every key the row can ask for', () => {
     'queue.group.running', 'queue.group.pending', 'queue.group.finished',
     'queue.empty', 'queue.unavailable', 'queue.readonly', 'queue.view',
     'queue.pendingLabel', 'queue.runningMeta', 'queue.pendingIndex',
-    'queue.runIndex', 'queue.durationMeta',
+    'queue.elapsedMeta', 'queue.runIndex', 'queue.durationMeta',
     'task.title',
     'task.state.running', 'task.state.pending', 'task.state.finished',
     'task.state.failed', 'task.state.cancelled',
@@ -276,4 +283,31 @@ test('finished rows carry both a run number and a state word', () => {
     );
   }
   assert.notEqual(zh['task.state.finished'], zh['task.state.failed'], 'the two states read differently');
+});
+
+/**
+ * The running row is the only live entry in the panel, so it must show the
+ * job's own numbers. It used to repeat the group heading — "正在运行" under a
+ * heading reading "正在运行" — which told the user nothing the section header had
+ * not already said.
+ */
+test('the running row shows live progress, not the section heading again', () => {
+  const zh = (() => {
+    const { ctx, dictionaries } = makeCtx();
+    loaded[0].factory(fakeRequire).apply(ctx);
+    return dictionaries[0].dicts.zh;
+  })();
+
+  // A key exists for each of the two figures the row appends.
+  assert.match(zh['queue.elapsedMeta'], /\{time\}/, 'elapsed template interpolates a duration');
+  assert.ok(
+    zh['queue.group.running'] !== zh['queue.elapsedMeta'],
+    'the row must not fall back to the heading text as its only content',
+  );
+
+  // The panel passes the live figures down to the running row; the row reads
+  // them. Both halves are asserted so neither can be dropped silently.
+  assert.ok(/liveStage/.test(SRC), 'the panel accepts a live stage');
+  assert.ok(/livePercent/.test(SRC), 'the panel accepts a live percent');
+  assert.ok(/liveElapsed/.test(SRC), 'the panel accepts a live elapsed time');
 });

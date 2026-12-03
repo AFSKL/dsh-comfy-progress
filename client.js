@@ -97,6 +97,7 @@ window.__ModuleLoader__.load({
       'queue.readonly': '只读 · 删除任务请回 ComfyUI',
       'queue.view': '查看',
       'queue.pendingLabel': '排队中',
+      'queue.elapsedMeta': '已用 {time}',
       'queue.runningMeta': '{percent}% · 已用 {time}',
       'queue.pendingIndex': '#{n}',
       'queue.runIndex': '#{n}',
@@ -200,6 +201,7 @@ window.__ModuleLoader__.load({
       'queue.readonly': 'Read-only · remove tasks in ComfyUI',
       'queue.view': 'View',
       'queue.pendingLabel': 'Queued',
+      'queue.elapsedMeta': '{time} elapsed',
       'queue.runningMeta': '{percent}% · {time} elapsed',
       'queue.pendingIndex': '#{n}',
       'queue.runIndex': '#{n}',
@@ -1069,8 +1071,20 @@ window.__ModuleLoader__.load({
       var name;
       var meta;
       if (state === 'running') {
-        name = t('queue.group.running');
-        meta = '';
+        // The running row is the one live thing in the panel, so it carries the
+        // job's own numbers instead of repeating the group heading. Without this
+        // it said "正在运行" under a heading that already says "正在运行" — the
+        // heading tells you which section you are in, this row tells you what is
+        // happening right now.
+        var liveStage = props.liveStage || null;
+        var livePercent = props.livePercent;
+        var liveElapsed = props.liveElapsed;
+        name = liveStage || t('queue.group.running');
+        var runningParts = [];
+        if (Number.isFinite(livePercent) && livePercent > 0) runningParts.push(Math.round(livePercent) + '%');
+        var elapsedText = formatDuration(liveElapsed);
+        if (elapsedText) runningParts.push(fill(t('queue.elapsedMeta'), { time: elapsedText }));
+        meta = runningParts.join(' · ');
       } else if (state === 'pending') {
         // The queue position is the only identifying information a pending task
         // has — prompts are deliberately not in the snapshot.
@@ -1133,11 +1147,18 @@ window.__ModuleLoader__.load({
         if (!group.rows.length) continue;
         var childRows = [];
         for (var i = 0; i < group.rows.length; i += 1) {
+          var isRunning = group.key === 'running';
           childRows.push(h(QueueRow, {
             key: group.key + ':' + group.rows[i].id,
             t: t,
             row: group.rows[i],
             onOpen: props.onOpenTask,
+            // The running row shows the job's own live numbers. There is only
+            // ever one running prompt, so the snapshot's top-level fields
+            // (stage, percent, elapsed) belong to exactly this row.
+            liveStage: isRunning ? props.liveStage : null,
+            livePercent: isRunning ? props.livePercent : null,
+            liveElapsed: isRunning ? props.liveElapsed : null,
           }));
         }
         sections.push(h('div', { className: 'cfp-group', key: group.key },
@@ -1777,6 +1798,12 @@ window.__ModuleLoader__.load({
               key: 'panel',
               t: t,
               queue: queue,
+              // Live figures for the single running row. They come straight from
+              // the snapshot the chip already renders, so nothing extra is
+              // requested and the two cannot disagree.
+              liveStage: live && active ? stageLabel(active.classType, t) : null,
+              livePercent: live ? percent : null,
+              liveElapsed: snap ? snap.elapsedMs : null,
               onOpenTask: function (id, taskState) {
                 queue.setActive({ id: id, state: taskState });
                 // Remember that the panel was open when the dialog was opened,
