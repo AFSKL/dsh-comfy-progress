@@ -114,6 +114,7 @@ window.__ModuleLoader__.load({
       'task.positive': '正向提示词',
       'task.negative': '负向提示词',
       'task.images': '成品图 · {n} 张',
+      'task.imagesOne': '成品图',
       'task.noImages': '这个任务没有成品图',
       'task.noPrompt': '读不到这个任务的提示词',
       'task.copy': '复制',
@@ -217,6 +218,7 @@ window.__ModuleLoader__.load({
       'task.positive': 'Positive prompt',
       'task.negative': 'Negative prompt',
       'task.images': 'Images · {n}',
+      'task.imagesOne': 'Image',
       'task.noImages': 'This task produced no images',
       'task.noPrompt': 'This task\'s prompt could not be read',
       'task.copy': 'Copy',
@@ -417,18 +419,37 @@ window.__ModuleLoader__.load({
       'font-size:10.5px;padding:2px 7px;cursor:pointer}' +
       '.cfp-copy:hover{color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +
       // Prompts are arbitrary user text: keep the newlines, wrap long tokens, and
-      // cap the height so one enormous prompt cannot push the images off-screen.
-      '.cfp-prompt{margin:0;padding:9px 10px;border:1px solid var(--dsw-alias-border-l1);' +
+      // cap the height so one enormous prompt cannot push everything else away.
+      // 240px is about eleven lines — enough to read a typical sd-webui style
+      // prompt without scrolling, while still bounding a pathological one.
+      '.cfp-prompt{margin:0;padding:10px 11px;border:1px solid var(--dsw-alias-border-l1);' +
       'border-radius:8px;background:var(--dsw-alias-bg-layer-2);' +
       'color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12px;line-height:1.6;' +
-      'white-space:pre-wrap;word-break:break-word;max-height:170px;overflow-y:auto}' +
-      '.cfp-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}' +
-      '.cfp-thumb{position:relative;aspect-ratio:1/1;border:1px solid var(--dsw-alias-border-l1);' +
-      'border-radius:8px;overflow:hidden;background:var(--dsw-alias-bg-layer-2);' +
-      'cursor:zoom-in;padding:0}' +
-      '.cfp-thumb img{width:100%;height:100%;object-fit:cover;display:block}' +
-      '.cfp-thumbBadge{position:absolute;left:4px;bottom:4px;padding:1px 5px;border-radius:4px;' +
-      'background:rgba(0,0,0,.55);color:#fff;font-size:9.5px;line-height:14px}' +
+      'white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto;' +
+      'overscroll-behavior:contain}' +
+      '.cfp-grid{display:grid;gap:6px;align-items:start;max-height:420px;overflow-y:auto;' +
+      'overscroll-behavior:contain;padding-right:2px}' +
+      '.cfp-grid[data-cols="2"]{grid-template-columns:repeat(2,1fr)}' +
+      '.cfp-grid[data-cols="3"]{grid-template-columns:repeat(3,1fr)}' +
+      // One image gets its own rule rather than a one-column grid: it should be
+      // as wide as the card and keep its own proportions.
+      '.cfp-imgSingle{display:block;width:100%;max-height:420px;padding:0;' +
+      'border:1px solid var(--dsw-alias-border-l1);border-radius:10px;' +
+      'background:var(--dsw-alias-bg-layer-2);overflow:hidden;cursor:zoom-in;line-height:0}' +
+      '.cfp-imgSingle img{display:block;width:100%;height:auto;max-height:420px;object-fit:contain}' +
+      // Cell proportions come from the image, not from the stylesheet: no
+      // aspect-ratio here, and `height:auto` on the <img>. A 2:3 image fills a
+      // 2:3 cell, a 16:9 image fills a 16:9 cell, and neither gets letterboxed.
+      // `align-items:start` on the grid keeps mismatched ratios top-aligned
+      // instead of stretching the short ones.
+      '.cfp-thumb{position:relative;display:block;width:100%;padding:0;' +
+      'border:1px solid var(--dsw-alias-border-l1);border-radius:10px;' +
+      'background:var(--dsw-alias-bg-layer-2);overflow:hidden;' +
+      'cursor:zoom-in;line-height:0}' +
+      '.cfp-thumb img{display:block;width:100%;height:auto}' +
+      '.cfp-thumbBadge{position:absolute;left:5px;bottom:5px;padding:1px 5px;border-radius:4px;' +
+      'background:rgba(0,0,0,.55);color:#fff;font-size:9.5px;line-height:14px;' +
+      'font-variant-numeric:tabular-nums}' +
       '.cfp-noImages{padding:14px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;' +
       'text-align:center;color:var(--dsw-alias-label-tertiary);font-size:11.5px}' +
       '.cfp-modalNote{padding:10px 0 0;color:var(--dsw-alias-label-tertiary);' +
@@ -1168,42 +1189,16 @@ window.__ModuleLoader__.load({
       } else if (view.error) {
         body.push(h('div', { className: 'cfp-noImages', key: 'error' }, view.error));
       } else if (task) {
-        if (task.positive) {
-          body.push(h('div', { className: 'cfp-sec', key: 'positive' },
-            h('div', { className: 'cfp-secHead' },
-              h('span', { className: 'cfp-secTitle' }, t('task.positive')),
-              h('button', {
-                className: 'cfp-copy', type: 'button',
-                onClick: function () { onCopy(task.positive); },
-              }, copyNote || t('task.copy'))
-            ),
-            h('pre', { className: 'cfp-prompt' }, task.positive)
-          ));
-        } else {
-          body.push(h('div', { className: 'cfp-noImages', key: 'noprompt' }, t('task.noPrompt')));
-        }
+        // Images lead. Once a job has succeeded the result is what the dialog is
+        // for, and the prompts are reference material underneath it. A queued or
+        // failed job has no images, so the prompts keep the top spot by default.
+        var hasImages = initialState !== 'pending' && initialState !== 'running';
 
-        // A workflow with no negative conditioning hides this section entirely.
-        // Rendering an empty labelled box would suggest the feature is broken.
-        if (!task.negativeMissing && task.negative) {
-          body.push(h('div', { className: 'cfp-sec', key: 'negative' },
-            h('div', { className: 'cfp-secHead' },
-              h('span', { className: 'cfp-secTitle' }, t('task.negative')),
-              h('button', {
-                className: 'cfp-copy', type: 'button',
-                onClick: function () { onCopy(task.negative); },
-              }, copyNote || t('task.copy'))
-            ),
-            h('pre', { className: 'cfp-prompt' }, task.negative)
-          ));
-        }
-
-        // Images exist only once a job has finished. A queued task shows no
-        // image section at all rather than a "no images yet" placeholder.
-        if (initialState !== 'pending' && initialState !== 'running') {
+        if (hasImages) {
           if (task.images && task.images.length) {
+            var count = task.images.length;
             var cells = [];
-            for (var i = 0; i < task.images.length; i += 1) {
+            for (var i = 0; i < count; i += 1) {
               cells.push(h('button', {
                 className: 'cfp-thumb',
                 type: 'button',
@@ -1235,17 +1230,74 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'cfp-thumbBadge' }, String(i + 1))
               ));
             }
+
+            // One image is the common case, so it gets its own element: a
+            // one-column grid would cap it at a third of the width.
+            var imageBody = count === 1
+              ? h('button', {
+                  className: 'cfp-imgSingle',
+                  type: 'button',
+                  key: 'single',
+                  title: task.images[0].filename,
+                  onClick: function () {
+                    try {
+                      window.open(API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=0', '_blank', 'noopener');
+                    } catch (error) { /* popup blocked; the thumbnail still shows */ }
+                  },
+                }, h('img', {
+                  src: API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=0',
+                  alt: t('task.images').replace('{n}', '1'),
+                  onError: function (event) {
+                    try {
+                      var cell = event.target && event.target.closest ? event.target.closest('.cfp-imgSingle') : null;
+                      if (cell) cell.style.display = 'none';
+                    } catch (error) { /* ignore */ }
+                  },
+                }))
+              : h('div', { className: 'cfp-grid', 'data-cols': count === 2 ? '2' : '3' }, cells);
+
             body.push(h('div', { className: 'cfp-sec', key: 'images' },
               h('div', { className: 'cfp-secHead' },
-                h('span', { className: 'cfp-secTitle' }, fill(t('task.images'), { n: task.images.length }))
+                h('span', { className: 'cfp-secTitle' },
+                  count === 1 ? t('task.imagesOne') : fill(t('task.images'), { n: count }))
               ),
-              h('div', { className: 'cfp-grid' }, cells)
+              imageBody
             ));
           } else {
             body.push(h('div', { className: 'cfp-sec', key: 'noimages' },
               h('div', { className: 'cfp-noImages' }, t('task.noImages'))
             ));
           }
+        }
+
+        if (task.positive) {
+          body.push(h('div', { className: 'cfp-sec', key: 'positive' },
+            h('div', { className: 'cfp-secHead' },
+              h('span', { className: 'cfp-secTitle' }, t('task.positive')),
+              h('button', {
+                className: 'cfp-copy', type: 'button',
+                onClick: function () { onCopy(task.positive); },
+              }, copyNote || t('task.copy'))
+            ),
+            h('pre', { className: 'cfp-prompt' }, task.positive)
+          ));
+        } else {
+          body.push(h('div', { className: 'cfp-noImages', key: 'noprompt' }, t('task.noPrompt')));
+        }
+
+        // A workflow with no negative conditioning hides this section entirely.
+        // Rendering an empty labelled box would suggest the feature is broken.
+        if (!task.negativeMissing && task.negative) {
+          body.push(h('div', { className: 'cfp-sec', key: 'negative' },
+            h('div', { className: 'cfp-secHead' },
+              h('span', { className: 'cfp-secTitle' }, t('task.negative')),
+              h('button', {
+                className: 'cfp-copy', type: 'button',
+                onClick: function () { onCopy(task.negative); },
+              }, copyNote || t('task.copy'))
+            ),
+            h('pre', { className: 'cfp-prompt' }, task.negative)
+          ));
         }
       }
 

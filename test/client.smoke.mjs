@@ -218,8 +218,8 @@ test('the dictionary covers every key the row can ask for', () => {
     'task.state.running', 'task.state.pending', 'task.state.finished',
     'task.state.failed', 'task.state.cancelled',
     'task.duration', 'task.positive', 'task.negative', 'task.images',
-    'task.noImages', 'task.noPrompt', 'task.copy', 'task.copied', 'task.copyFail',
-    'task.close', 'task.loading', 'task.loadFail',
+    'task.imagesOne', 'task.noImages', 'task.noPrompt', 'task.copy', 'task.copied',
+    'task.copyFail', 'task.close', 'task.loading', 'task.loadFail',
   ];
   for (const key of required) {
     assert.equal(typeof dicts.zh[key], 'string', `zh.${key}`);

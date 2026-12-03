@@ -182,9 +182,71 @@ test('the dialog and panel are fixed layers above the chip', () => {
 });
 
 test('the dialog can render prompt text without collapsing newlines', () => {
-  const prompt = CSS.slice(CSS.indexOf('.cfp-prompt{'), CSS.indexOf('.cfp-prompt{') + 500);
+  const prompt = CSS.slice(CSS.indexOf('.cfp-prompt{'), CSS.indexOf('.cfp-prompt{') + 600);
   assert.ok(/white-space:pre-wrap/.test(prompt), 'prompts keep their line breaks');
   assert.ok(/word-break:break-word/.test(prompt), 'a long token must not overflow');
-  // One enormous prompt must not push the images out of reach.
+  // One enormous prompt must not push everything else out of reach.
   assert.ok(/max-height:/.test(prompt), 'the prompt block is height-capped');
+  assert.ok(/overflow-y:auto/.test(prompt), 'an overlong prompt scrolls inside its box');
+});
+
+// --- image layout ------------------------------------------------------------
+//
+// The images carry the answer once a job succeeds, so they lead the dialog and
+// their cells follow each image's own aspect ratio. Both properties are easy to
+// undo by accident — a stray `aspect-ratio` letterboxes every non-matching
+// image, and `object-fit: cover` crops it — so they are asserted here.
+
+const IMAGE_CSS = (() => {
+  const start = CSS.indexOf('.cfp-grid{');
+  assert.ok(start > 0, 'the image CSS block exists');
+  return CSS.slice(start, CSS.indexOf('.cfp-noImages{'));
+})();
+
+test('image cells take their shape from the image, not a fixed ratio', () => {
+  // A hard-coded aspect-ratio is what forces letterboxing: a 16:9 render inside
+  // a 2:3 cell can only be cropped (cover) or padded (contain), never right.
+  assert.ok(!/aspect-ratio/.test(IMAGE_CSS), 'no cell may pin an aspect ratio');
+  assert.ok(
+    /\.cfp-thumb img\{[^}]*width:100%[^}]*height:auto/.test(IMAGE_CSS),
+    'the image sizes itself by width and lets height follow',
+  );
+  // `cover` would crop a mismatched image instead of showing all of it.
+  assert.ok(
+    !/\.cfp-thumb img\{[^}]*object-fit:cover/.test(IMAGE_CSS),
+    'a thumbnail must not crop its image',
+  );
+});
+
+test('a mixed-ratio row is top-aligned rather than stretched', () => {
+  const grid = CSS.slice(CSS.indexOf('.cfp-grid{'), CSS.indexOf('.cfp-grid{') + 300);
+  assert.ok(/align-items:start/.test(grid), 'short cells stay top-aligned');
+});
+
+test('a single image gets its own full-width element', () => {
+  // A one-column grid would cap one image at a third of the card; single results
+  // are the common case, so they are rendered outside the grid.
+  assert.ok(/\.cfp-imgSingle\{/.test(CSS), 'the single-image rule exists');
+  const single = CSS.slice(CSS.indexOf('.cfp-imgSingle{'), CSS.indexOf('.cfp-imgSingle{') + 400);
+  assert.ok(/width:100%/.test(single), 'a single image spans the card');
+  assert.ok(/max-height:/.test(single), 'a very tall single image is bounded');
+  assert.ok(/height:auto/.test(single), 'its height follows its aspect ratio');
+});
+
+test('the grid switches column count instead of always using three', () => {
+  assert.ok(/data-cols="2"/.test(IMAGE_CSS) || /data-cols=\\"2\\"/.test(SRC), 'two images use two columns');
+  assert.ok(/data-cols="3"/.test(IMAGE_CSS) || /data-cols=\\"3\\"/.test(SRC), 'three or more use three');
+  // Two images in a three-column grid leaves a third of the row empty.
+  assert.ok(
+    !/\.cfp-grid\{[^}]*grid-template-columns:repeat\(3/.test(IMAGE_CSS),
+    'the base grid rule must not hard-code three columns',
+  );
+});
+
+test('images are rendered before the prompts', () => {
+  // Once a job has succeeded the image is the answer; the prompts are reference.
+  // Queued and failed jobs have no images, so prompts lead by default there.
+  const body = SRC.slice(SRC.indexOf("key: 'images'"), SRC.indexOf("key: 'positive'"));
+  assert.ok(body.length > 0, 'the image section is emitted before the prompt section');
+  assert.ok(!/is rendered after/.test(body));
 });
