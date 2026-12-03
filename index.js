@@ -14,6 +14,7 @@ import {
   normalizeQueueEntries,
   normalizeJobsResponse,
   normalizeHistoryResponse,
+  orderFinished,
   summarizeTask,
   extractImages,
   imageAt,
@@ -248,8 +249,10 @@ export function apply(ctx, config) {
   let historyState = { rows: [], ok: true, updatedAt: 0 };
   let lastHistoryProbe = 0;
   let historyInFlight = false;
-  /** promptId -> { prompt, outputs, task, cachedAt } */
+  /** promptId -> { prompt, outputs, state, task, cachedAt } */
   const taskCache = new Map();
+
+  const TERMINAL_STATES = new Set(['finished', 'failed', 'cancelled']);
 
   function cacheTask(id, entry) {
     if (!id) return;
@@ -273,27 +276,61 @@ export function apply(ctx, config) {
     return entry;
   }
 
-  /** Everything currently known about a task, or null if the id is unknown. */
+  /**
+   * Everything currently known about a task, or null if the id is unknown.
+   *
+   * An entry cached while the job was still running can never be served as-is:
+   * it holds `outputs: null` and `state: 'running'`, and because its prompt is
+   * already present the detail fetch would be skipped — the dialog would say
+   * "no images" forever. That is exactly the reported bug ("the first two
+   * finished tasks have no images, the later three do": the first two were
+   * opened while they were still running).
+   *
+   * So a cached non-terminal entry is only trusted while the task is still in
+   * the live queue. Once it is gone from the queue it has finished, and the
+   * entry comes back with `stale: true`, which the routes treat as "ask
+   * ComfyUI again" rather than as a final answer.
+   */
   function lookupTask(id) {
     if (!id) return null;
 
-    const cached = findCachedTask(id);
-    if (cached) return cached;
+    const runningRow = queueState.running.find((row) => row.id === id) || null;
+    const pendingRow = runningRow ? null : (queueState.pending.find((row) => row.id === id) || null);
+    const liveRow = runningRow || pendingRow;
 
-    for (const row of queueState.running) {
-      if (row.id === id) {
-        const entry = { prompt: row.prompt, outputs: null, state: 'running', task: null, cachedAt: Date.now() };
-        cacheTask(id, entry);
-        return entry;
+    const cached = findCachedTask(id);
+    if (cached) {
+      if (TERMINAL_STATES.has(cached.state)) return cached;
+      // Still in the live queue: the cached entry matches reality, and the
+      // queue's own prompt graph is the freshest copy.
+      if (liveRow) {
+        const fresh = {
+          prompt: liveRow.prompt || cached.prompt,
+          outputs: null,
+          state: runningRow ? 'running' : 'pending',
+          task: cached.task,
+          cachedAt: Date.now(),
+        };
+        cacheTask(id, fresh);
+        return fresh;
       }
+      // Gone from the queue: the job finished (or failed) since this was
+      // cached. Force the caller to fetch the real answer.
+      return { ...cached, stale: true };
     }
-    for (const row of queueState.pending) {
-      if (row.id === id) {
-        const entry = { prompt: row.prompt, outputs: null, state: 'pending', task: null, cachedAt: Date.now() };
-        cacheTask(id, entry);
-        return entry;
-      }
+
+    if (liveRow) {
+      const entry = {
+        prompt: liveRow.prompt,
+        outputs: null,
+        state: runningRow ? 'running' : 'pending',
+        task: null,
+        cachedAt: Date.now(),
+      };
+      cacheTask(id, entry);
+      return entry;
     }
+
     const historyRow = historyState.rows.find((row) => row.id === id);
     if (historyRow) {
       // `/history` carries the graph; `/api/jobs` does not. When the graph is
@@ -340,7 +377,12 @@ export function apply(ctx, config) {
         const history = await getJson(`${base}/history?max_items=${cfg.historyCount}`, cfg.requestTimeoutMs);
         rows = normalizeHistoryResponse(history);
       }
-      historyState = { rows: rows.slice(0, cfg.historyCount), ok: true, updatedAt: now };
+      // `orderFinished` sorts by execution start (create_time is useless for a
+      // batch: six prompts submitted together differ by milliseconds) and
+      // numbers the runs. Keep the oldest-first order for numbering, then show
+      // newest first in the panel.
+      const ordered = orderFinished(rows.slice(0, cfg.historyCount));
+      historyState = { rows: ordered, ok: true, updatedAt: now };
     } catch {
       // A missing history must never affect the progress bar: mark it stale and
       // let the panel say so, but leave the snapshot's main fields alone.
@@ -402,12 +444,20 @@ export function apply(ctx, config) {
       }
     }
     if (cfg.historyCount > 0) {
-      for (const job of historyState.rows.slice(0, cfg.historyCount)) {
+      // Newest run first: the thing that just finished is what the user is
+      // looking for, but each row keeps its `runIndex` so "which one ran first"
+      // is still answerable from the number.
+      for (let i = historyState.rows.length - 1; i >= 0; i -= 1) {
+        const job = historyState.rows[i];
+        if (!job || !job.id) continue;
         rows.push({
           id: job.id,
           state: job.state || 'finished',
           index: null,
+          // 1-based position in execution order — stable for the whole batch.
+          runIndex: Number.isFinite(job.runIndex) ? job.runIndex : null,
           durationMs: job.durationMs,
+          startedAt: job.startedAt,
           finishedAt: job.finishedAt,
           imageCount: job.imageCount,
         });
@@ -684,25 +734,48 @@ export function apply(ctx, config) {
         try {
           let entry = lookupTask(id);
 
-          // A finished job known only as a summary needs its outputs and graph.
-          if (entry && !entry.prompt && !entry.outputs) {
+          // A stale entry was cached while its job was still running: ask
+          // ComfyUI for the finished detail instead of serving the snapshot that
+          // said "no images yet". Also covers a terminal summary that has no
+          // prompt or outputs yet.
+          const needsDetail = entry && (entry.stale || (!entry.prompt && !entry.outputs));
+          if (needsDetail) {
             try {
               const job = await getJson(
                 `${cfg.baseUrl}/api/jobs/${encodeURIComponent(id)}`,
                 cfg.requestTimeoutMs,
               );
-              const graph = job && job.workflow && job.workflow.prompt;
-              entry = {
-                prompt: graph && typeof graph === 'object' ? graph : null,
-                outputs: job && job.outputs ? job.outputs : null,
-                state: entry.state,
-                task: entry.task,
-                cachedAt: Date.now(),
-              };
-              cacheTask(id, entry);
+              if (job && typeof job === 'object') {
+                const graph = job.workflow && job.workflow.prompt;
+                const status = typeof job.status === 'string' ? job.status : 'completed';
+                const state = status === 'in_progress' ? 'running'
+                  : status === 'pending' ? 'pending'
+                    : status === 'failed' ? 'failed'
+                      : status === 'cancelled' ? 'cancelled'
+                        : 'finished';
+                entry = {
+                  prompt: graph && typeof graph === 'object' ? graph : (entry ? entry.prompt : null),
+                  outputs: job.outputs && typeof job.outputs === 'object' ? job.outputs : null,
+                  state,
+                  task: {
+                    id,
+                    state,
+                    status,
+                    durationMs: job.execution_start_time && job.execution_end_time
+                      ? Math.round(Number(job.execution_end_time) - Number(job.execution_start_time))
+                      : null,
+                    startedAt: Number(job.execution_start_time) || null,
+                    finishedAt: Number(job.execution_end_time) || null,
+                    createdAt: Number(job.create_time) || null,
+                    imageCount: Number(job.previewable_outputs_count) || null,
+                  },
+                  cachedAt: Date.now(),
+                };
+                cacheTask(id, entry);
+              }
             } catch {
-              // Fall through with the summary alone: the dialog still shows the
-              // timing and can say the prompt is unavailable.
+              // Keep the stale entry: the dialog still shows the prompt and can
+              // say the images are unavailable, which beats an error page.
             }
           }
 
@@ -774,16 +847,23 @@ export function apply(ctx, config) {
 
         try {
           let entry = lookupTask(id);
-          if (entry && !entry.outputs) {
-            // Same one-shot detail fetch as /api/task: an image can only be
-            // addressed after its job's outputs are known.
+          // Same rule as /api/task: a stale entry (cached while the job was
+          // still running) knows no image filenames, so the outputs have to be
+          // fetched rather than read from it.
+          if (entry && (entry.stale || !entry.outputs)) {
             try {
               const job = await getJson(
                 `${cfg.baseUrl}/api/jobs/${encodeURIComponent(id)}`,
                 cfg.requestTimeoutMs,
               );
               if (job && job.outputs) {
-                entry = { ...entry, outputs: job.outputs, prompt: entry.prompt };
+                const status = typeof job.status === 'string' ? job.status : 'completed';
+                const state = status === 'in_progress' ? 'running'
+                  : status === 'pending' ? 'pending'
+                    : status === 'failed' ? 'failed'
+                      : status === 'cancelled' ? 'cancelled'
+                        : 'finished';
+                entry = { ...entry, outputs: job.outputs, state, stale: false };
                 cacheTask(id, entry);
               }
             } catch {

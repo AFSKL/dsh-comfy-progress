@@ -99,6 +99,7 @@ window.__ModuleLoader__.load({
       'queue.pendingLabel': '排队中',
       'queue.runningMeta': '{percent}% · 已用 {time}',
       'queue.pendingIndex': '#{n}',
+      'queue.runIndex': '第 {n} 个',
       'queue.finishedMeta': '耗时 {time}',
       'queue.failedMeta': '失败 · {time}',
       'queue.cancelledMeta': '已中断 · {time}',
@@ -203,6 +204,7 @@ window.__ModuleLoader__.load({
       'queue.pendingLabel': 'Queued',
       'queue.runningMeta': '{percent}% · {time} elapsed',
       'queue.pendingIndex': '#{n}',
+      'queue.runIndex': 'Run {n}',
       'queue.finishedMeta': 'took {time}',
       'queue.failedMeta': 'failed · {time}',
       'queue.cancelledMeta': 'interrupted · {time}',
@@ -245,6 +247,26 @@ window.__ModuleLoader__.load({
       var mm = hours > 0 ? String(minutes).padStart(2, '0') : String(minutes);
       var ss = String(seconds).padStart(2, '0');
       return hours > 0 ? hours + ':' + mm + ':' + ss : mm + ':' + ss;
+    }
+
+    /**
+     * An epoch millisecond stamp → "14:05" (HH:MM, local time).
+     *
+     * Used to tell finished tasks apart: several runs of a batch can have the
+     * same duration, and only the wall clock (plus the run number) says which
+     * came first.
+     */
+    function formatClock(ms) {
+      var n = Number(ms);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      try {
+        var d = new Date(n);
+        var hh = String(d.getHours()).padStart(2, '0');
+        var mm = String(d.getMinutes()).padStart(2, '0');
+        return hh + ':' + mm;
+      } catch (error) {
+        return null;
+      }
     }
 
     function stageLabel(classType, t) {
@@ -1016,7 +1038,12 @@ window.__ModuleLoader__.load({
         name = Number.isFinite(row.index) ? fill(t('queue.pendingIndex'), { n: row.index }) : '';
         meta = t('queue.pendingLabel');
       } else {
+        // Finished rows: the execution number and clock time are what let a
+        // batch be told apart. "耗时 1:23" alone cannot answer "which one ran
+        // first" when six prompts finish minutes apart.
         var duration = formatDuration(row.durationMs);
+        var runLabel = Number.isFinite(row.runIndex) ? fill(t('queue.runIndex'), { n: row.runIndex }) : '';
+        var clock = formatClock(row.finishedAt);
         if (state === 'failed') {
           name = t('task.state.failed');
           meta = duration ? fill(t('queue.failedMeta'), { time: duration }) : '';
@@ -1024,8 +1051,13 @@ window.__ModuleLoader__.load({
           name = t('task.state.cancelled');
           meta = duration ? fill(t('queue.cancelledMeta'), { time: duration }) : '';
         } else {
-          name = t('task.state.finished');
+          name = runLabel || t('task.state.finished');
           meta = duration ? fill(t('queue.finishedMeta'), { time: duration }) : '';
+        }
+        // The run number is the row's identity, so it goes first and in the
+        // accent colour; the finish clock follows the duration.
+        if (runLabel && state !== 'failed' && state !== 'cancelled') {
+          meta = clock ? meta + ' · ' + clock : meta;
         }
       }
 

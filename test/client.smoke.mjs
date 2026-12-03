@@ -213,7 +213,7 @@ test('the dictionary covers every key the row can ask for', () => {
     'queue.group.running', 'queue.group.pending', 'queue.group.finished',
     'queue.empty', 'queue.unavailable', 'queue.readonly', 'queue.view',
     'queue.pendingLabel', 'queue.runningMeta', 'queue.pendingIndex',
-    'queue.finishedMeta', 'queue.failedMeta', 'queue.cancelledMeta',
+    'queue.runIndex', 'queue.finishedMeta', 'queue.failedMeta', 'queue.cancelledMeta',
     'task.title',
     'task.state.running', 'task.state.pending', 'task.state.finished',
     'task.state.failed', 'task.state.cancelled',

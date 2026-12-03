@@ -326,6 +326,118 @@ test('/api/task rejects a missing or unknown id', async () => {
   });
 });
 
+test('a task opened while running shows its images once it finishes', async () => {
+  // The reported bug: opening the dialog while a job was still running cached
+  // { state: 'running', outputs: null }. Because the prompt was already cached,
+  // the detail fetch was skipped on every later open, so those first tasks said
+  // "no images" forever while later ones were fine.
+  //
+  // `p-1` starts in the pending queue and is not in `state.jobs`, so it stands
+  // in for a real queued prompt that later completes.
+  const comfy = await startFakeComfy();
+  // A short poll interval: these tests move a task out of the queue and need the
+  // poller to actually notice, which the default 60s interval would prevent.
+  const plugin = await boot(comfy.baseUrl, { historyCount: 5, pollMs: 50, idlePollMs: 50 });
+  try {
+    await settle();
+    const route = plugin.routes.get('exact:/comfy-progress/api/task');
+
+    // 1. While it is queued, the dialog sees a queued task with no images.
+    const queued = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
+    assert.equal(queued.status, 200);
+    const queuedPayload = JSON.parse(queued.body);
+    assert.equal(queuedPayload.task.state, 'pending');
+    assert.deepEqual(queuedPayload.task.images, [], 'no images while queued');
+
+    // 2. It finishes: ComfyUI moves it out of the queue into history.
+    comfy.state.pending = comfy.state.pending.filter((item) => item[1] !== 'p-1');
+    comfy.state.jobs['p-1'] = {
+      id: 'p-1',
+      status: 'completed',
+      execution_start_time: 1_700_000_000_000,
+      execution_end_time: 1_700_000_030_000,
+      outputs: { '9': { images: [{ filename: 'done_00001_.png', subfolder: 'sub', type: 'output' }] } },
+      workflow: { prompt: makePrompt('first prompt', 'first negative') },
+    };
+    // Let the poller pick the change up. Two cycles: one to stop seeing it in
+    // the queue, one for the history refresh (which is rate-limited).
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    // 3. Reopening the same dialog must now show the image, not the old answer.
+    const after = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
+    assert.equal(after.status, 200);
+    const payload = JSON.parse(after.body);
+    assert.equal(payload.task.state, 'finished');
+    assert.equal(payload.task.images.length, 1, 'the finished job\'s image must appear');
+    assert.equal(payload.task.images[0].filename, 'done_00001_.png');
+    // The prompt is still the one from the queue row.
+    assert.equal(payload.task.positive, 'first prompt');
+  } finally {
+    plugin.dispose();
+    await comfy.close();
+    rmSync(DATA_ROOT, { recursive: true, force: true });
+  }
+});
+
+test('a stale cache entry is re-fetched instead of served', async () => {
+  // Same failure from the other direction: the job has left the queue but the
+  // poller has not learned anything about its outcome yet. The cached "pending"
+  // entry must not be returned as a final answer — the detail endpoint is asked.
+  await withPlugin(async (routes, comfy) => {
+    const route = routes.get('exact:/comfy-progress/api/task');
+
+    // Seed the cache by opening a queued task.
+    const seeded = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
+    assert.equal(JSON.parse(seeded.body).task.state, 'pending');
+
+    // Remove it from the queue. The plugin's cached entry still says "pending";
+    // only the detail endpoint knows what really happened.
+    comfy.state.pending = comfy.state.pending.filter((item) => item[1] !== 'p-1');
+    comfy.state.jobs['p-1'] = {
+      id: 'p-1',
+      status: 'completed',
+      execution_start_time: 1_700_000_000_000,
+      execution_end_time: 1_700_000_030_000,
+      outputs: { '9': { images: [{ filename: 'done_00001_.png', subfolder: 'sub', type: 'output' }] } },
+      workflow: { prompt: makePrompt('first prompt', 'first negative') },
+    };
+
+    // Let the poller notice the task left the queue.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const before = comfy.state.hits.filter((p) => p === '/api/jobs/p-1').length;
+    const res = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
+    assert.equal(res.status, 200);
+    const payload = JSON.parse(res.body);
+    // The detail endpoint's answer wins over the cached "pending".
+    assert.equal(payload.task.state, 'finished');
+    assert.ok(
+      comfy.state.hits.filter((p) => p === '/api/jobs/p-1').length > before,
+      'the stale entry must trigger a fresh detail fetch',
+    );
+  }, { pollMs: 50, idlePollMs: 50 });
+});
+
+test('a stale entry survives an upstream 404 with its prompt intact', async () => {
+  // If the job vanished from the queue and the detail endpoint 404s (history
+  // was wiped, or the build has no /api/jobs/{id}), the dialog must still show
+  // the prompt it already had instead of turning into an error page.
+  await withPlugin(async (routes, comfy) => {
+    const route = routes.get('exact:/comfy-progress/api/task');
+    await call(route, { url: '/comfy-progress/api/task?id=p-1' });
+
+    comfy.state.pending = comfy.state.pending.filter((item) => item[1] !== 'p-1');
+    // No entry added to state.jobs, so /api/jobs/p-1 answers 404.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const res = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
+    assert.equal(res.status, 200, 'a 404 upstream must not become a 500');
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.task.positive, 'first prompt', 'the cached prompt is kept');
+    assert.deepEqual(payload.task.images, [], 'and there are simply no images');
+  }, { pollMs: 50, idlePollMs: 50 });
+});
+
 test('/api/task rejects every non-GET verb', async () => {
   await withPlugin(async (routes) => {
     const route = routes.get('exact:/comfy-progress/api/task');
