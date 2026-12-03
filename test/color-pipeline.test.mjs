@@ -250,3 +250,72 @@ test('images are rendered before the prompts', () => {
   assert.ok(body.length > 0, 'the image section is emitted before the prompt section');
   assert.ok(!/is rendered after/.test(body));
 });
+
+// --- surface tokens ----------------------------------------------------------
+//
+// This DSH build defines the two layer tokens and the overlay token with values
+// that are easy to mix up, so the rule is written down here. Verified by reading
+// the stylesheet out of app.asar, not guessed:
+//
+//   --dsw-alias-bg-layer-1           #fff      / bluish-875   (raised)
+//   --dsw-alias-bg-layer-2           #fff      / bluish-850   (same in light!)
+//   --dsw-alias-bg-overlay           #e9ecf2   / bluish-700   (recessed grey)
+//   --dsw-alias-button-floating-hover #f1f3f5  / bluish-800   (hover tint)
+//
+// The first cut used bg-overlay for the panel background and bg-layer-2 for the
+// row hover. That inverts them: the panel painted grey and rows turned white on
+// hover. And because layer-2 equals layer-1 in light mode, that hover was
+// invisible against a white panel — it only appeared to work because the panel
+// behind it was the wrong colour.
+
+/** Every `background:` or `background-color:` declaration and its selectors. */
+function surfaceDeclarations(source) {
+  const out = [];
+  const re = /\.(cfp-[\w-]+)(?:\[[^\]]*\])?(?::hover)?\{([^}]*)\}/g;
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    const body = m[2];
+    const bg = /background(?:-color)?:\s*(var\(--dsw-alias-[\w-]+[^)]*\))/.exec(body);
+    if (bg) out.push({ selector: `.${m[1]}`, token: bg[1] });
+  }
+  return out;
+}
+
+test('the panel and the dialog are raised surfaces, not recessed ones', () => {
+  const panel = CSS.slice(CSS.indexOf('.cfp-panel{'), CSS.indexOf('.cfp-panel{') + 400);
+  const modal = CSS.slice(CSS.indexOf('.cfp-modal{'), CSS.indexOf('.cfp-modal{') + 400);
+  for (const [name, block] of [['panel', panel], ['dialog', modal]]) {
+    assert.ok(
+      /background:var\(--dsw-alias-bg-layer-1\)/.test(block),
+      `the ${name} must use the raised layer-1 surface`,
+    );
+    assert.ok(
+      !/background:var\(--dsw-alias-bg-overlay\)/.test(block),
+      `the ${name} must not use bg-overlay: it is a grey recessed fill in light mode`,
+    );
+  }
+});
+
+test('row hover uses the hover tint, never a layer token', () => {
+  // layer-2 is the same #fff as layer-1 in light mode, so hovering with it does
+  // nothing; and against the old grey panel it read as "rows light up on hover".
+  const row = CSS.slice(CSS.indexOf('.cfp-qrow:hover{'), CSS.indexOf('.cfp-qrow:hover{') + 200);
+  assert.ok(
+    /background:var\(--dsw-alias-button-floating-hover/.test(row),
+    'the hovered row must use the dedicated hover tint',
+  );
+  assert.ok(!/background:var\(--dsw-alias-bg-layer-\d/.test(row), 'never a layer token');
+  assert.ok(!/background:var\(--dsw-alias-bg-overlay/.test(row), 'never the recessed fill');
+});
+
+test('bg-layer-2 is not used as a "slightly different" surface', () => {
+  // The trap: it looks like the natural "nested surface" token, but it resolves
+  // to the same colour as layer-1 in light mode, so any contrast built on it
+  // silently disappears for exactly the users running light themes.
+  const uses = surfaceDeclarations(CSS).filter((d) => d.token.includes('bg-layer-2'));
+  assert.deepEqual(
+    uses.map((d) => d.selector),
+    [],
+    `bg-layer-2 resolves to the same colour as layer-1 in light mode: ${JSON.stringify(uses)}`,
+  );
+});

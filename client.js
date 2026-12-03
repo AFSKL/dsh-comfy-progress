@@ -282,7 +282,9 @@ window.__ModuleLoader__.load({
       '.cfp-root[data-locked="false"]{cursor:grab}' +
       '.cfp-root[data-locked="false"]:active{cursor:grabbing}' +
       '.cfp-root[data-dragging="true"]{transition:none;box-shadow:0 6px 20px rgba(0,0,0,.22)}' +
-      '.cfp-root:hover{background:var(--dsw-alias-bg-layer-2)}' +
+      // bg-layer-2 resolves to the SAME colour as layer-1 in light mode, so a
+      // hover built on it is invisible there; the dedicated hover tint is not.
+      '.cfp-root:hover{background:var(--dsw-alias-button-floating-hover,#f1f3f5)}' +
       '.cfp-root[data-muted="true"]{opacity:.72}'
       + '.cfp-pin{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;' +
       'width:16px;height:16px;padding:0;margin-left:1px;border:0;border-radius:4px;' +
@@ -356,11 +358,24 @@ window.__ModuleLoader__.load({
       '.cfp-toggleIcon{display:block;pointer-events:none;transition:transform .15s ease}' +
       '.cfp-toggle[data-open="true"] .cfp-toggleIcon{transform:rotate(180deg)}' +
       // --- queue panel ----------------------------------------------------
-      // Fixed like the chip, so it can be positioned against the viewport and
-      // is not clipped by the chip's max-width or its 24px height.
+      // Theme-token notes, verified against this DSH build's stylesheet rather
+      // than assumed:
+      //   bg-layer-1          #fff     / bluish-875   — a raised surface
+      //   bg-layer-2          #fff     / bluish-850   — SAME as layer-1 in light
+      //   bg-overlay          #e9ecf2  / bluish-700   — a RECESSED grey, not white
+      //   button-floating-hover #f1f3f5 / bluish-800  — the hover tint
+      // The first cut used bg-overlay for the panel and bg-layer-2 for the row
+      // hover, which inverted the pair: the panel came out grey and rows turned
+      // WHITE on hover. Worse, layer-2 equals layer-1 in light mode, so that
+      // hover had no effect at all — it only looked like a flash because it
+      // differed from the grey behind it.
+      //
+      // Fixed surface = layer-1 (a floating panel reads as the same material as
+      // the chip it hangs from), hover = button-floating-hover, and the recessed
+      // fills (prompt boxes, image placeholders, footer) = bg-overlay.
       '.cfp-panel{position:fixed;z-index:2147483001;width:340px;max-height:min(60vh,420px);' +
       'display:flex;flex-direction:column;border:0.5px solid var(--dsw-alias-border-l1);' +
-      'border-radius:10px;background:var(--dsw-alias-bg-overlay);' +
+      'border-radius:10px;background:var(--dsw-alias-bg-layer-1);' +
       'box-shadow:0 10px 32px rgba(0,0,0,.18);overflow:hidden;font-size:12px;' +
       'pointer-events:auto;user-select:text}' +
       '.cfp-panelScroll{overflow-y:auto;padding:4px 0 2px;overscroll-behavior:contain}' +
@@ -370,7 +385,7 @@ window.__ModuleLoader__.load({
       'color:var(--dsw-alias-label-tertiary)}' +
       '.cfp-groupCount{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums}' +
       '.cfp-qrow{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;min-height:30px}' +
-      '.cfp-qrow:hover{background:var(--dsw-alias-bg-layer-2)}' +
+      '.cfp-qrow:hover{background:var(--dsw-alias-button-floating-hover,#f1f3f5)}' +
       '.cfp-qdot{width:6px;height:6px;border-radius:50%;flex:0 0 auto;' +
       'background:var(--dsw-alias-state-idle-primary,#9aa3af)}' +
       '.cfp-qdot[data-tone="running"]{background:var(--dsw-alias-state-success-primary,#22c55e)}' +
@@ -389,14 +404,14 @@ window.__ModuleLoader__.load({
       '.cfp-qempty{padding:22px 12px;text-align:center;' +
       'color:var(--dsw-alias-label-tertiary);font-size:12px}' +
       '.cfp-panelFoot{padding:6px 12px;border-top:1px solid var(--dsw-alias-border-l1);' +
-      'background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary);' +
+      'background:var(--dsw-alias-bg-overlay,#e9ecf2);color:var(--dsw-alias-label-tertiary);' +
       'font-size:10.5px;line-height:15px}' +
       // --- task dialog ----------------------------------------------------
       '.cfp-mask{position:fixed;inset:0;z-index:2147483002;display:flex;align-items:center;' +
       'justify-content:center;background:rgba(0,0,0,.42);pointer-events:auto}' +
       '.cfp-modal{width:min(92vw,520px);max-height:min(84vh,620px);display:flex;flex-direction:column;' +
       'border:0.5px solid var(--dsw-alias-border-l1);border-radius:12px;' +
-      'background:var(--dsw-alias-bg-overlay);box-shadow:0 18px 48px rgba(0,0,0,.32);' +
+      'background:var(--dsw-alias-bg-layer-1);box-shadow:0 18px 48px rgba(0,0,0,.32);' +
       'overflow:hidden;font-size:12px}' +
       '.cfp-modalHead{display:flex;align-items:center;gap:8px;padding:12px 14px;' +
       'border-bottom:1px solid var(--dsw-alias-border-l1)}' +
@@ -407,7 +422,7 @@ window.__ModuleLoader__.load({
       'align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;' +
       'color:var(--dsw-alias-label-tertiary);cursor:pointer;font-size:15px;line-height:1;' +
       'font-family:inherit;padding:0}' +
-      '.cfp-modalClose:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}' +
+      '.cfp-modalClose:hover{background:var(--dsw-alias-button-floating-hover,#f1f3f5);color:var(--dsw-alias-label-primary)}' +
       '.cfp-modalBody{overflow-y:auto;padding:12px 14px 16px;display:flex;' +
       'flex-direction:column;gap:14px;overscroll-behavior:contain}' +
       '.cfp-sec{display:flex;flex-direction:column;gap:6px}' +
@@ -418,12 +433,10 @@ window.__ModuleLoader__.load({
       'background:transparent;color:var(--dsw-alias-label-tertiary);font-family:inherit;' +
       'font-size:10.5px;padding:2px 7px;cursor:pointer}' +
       '.cfp-copy:hover{color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +
-      // Prompts are arbitrary user text: keep the newlines, wrap long tokens, and
-      // cap the height so one enormous prompt cannot push everything else away.
-      // 240px is about eleven lines — enough to read a typical sd-webui style
-      // prompt without scrolling, while still bounding a pathological one.
+      // Recessed fill: contrasts with the card in light mode (#e9ecf2 against
+      // #fff) and stays a step darker than the card in dark mode.
       '.cfp-prompt{margin:0;padding:10px 11px;border:1px solid var(--dsw-alias-border-l1);' +
-      'border-radius:8px;background:var(--dsw-alias-bg-layer-2);' +
+      'border-radius:8px;background:var(--dsw-alias-bg-overlay,#e9ecf2);' +
       'color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12px;line-height:1.6;' +
       'white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto;' +
       'overscroll-behavior:contain}' +
@@ -435,7 +448,7 @@ window.__ModuleLoader__.load({
       // as wide as the card and keep its own proportions.
       '.cfp-imgSingle{display:block;width:100%;max-height:420px;padding:0;' +
       'border:1px solid var(--dsw-alias-border-l1);border-radius:10px;' +
-      'background:var(--dsw-alias-bg-layer-2);overflow:hidden;cursor:zoom-in;line-height:0}' +
+      'background:var(--dsw-alias-bg-overlay,#e9ecf2);overflow:hidden;cursor:zoom-in;line-height:0}' +
       '.cfp-imgSingle img{display:block;width:100%;height:auto;max-height:420px;object-fit:contain}' +
       // Cell proportions come from the image, not from the stylesheet: no
       // aspect-ratio here, and `height:auto` on the <img>. A 2:3 image fills a
@@ -444,7 +457,7 @@ window.__ModuleLoader__.load({
       // instead of stretching the short ones.
       '.cfp-thumb{position:relative;display:block;width:100%;padding:0;' +
       'border:1px solid var(--dsw-alias-border-l1);border-radius:10px;' +
-      'background:var(--dsw-alias-bg-layer-2);overflow:hidden;' +
+      'background:var(--dsw-alias-bg-overlay,#e9ecf2);overflow:hidden;' +
       'cursor:zoom-in;line-height:0}' +
       '.cfp-thumb img{display:block;width:100%;height:auto}' +
       '.cfp-thumbBadge{position:absolute;left:5px;bottom:5px;padding:1px 5px;border-radius:4px;' +
