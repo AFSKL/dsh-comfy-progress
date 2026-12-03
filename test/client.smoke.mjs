@@ -213,7 +213,7 @@ test('the dictionary covers every key the row can ask for', () => {
     'queue.group.running', 'queue.group.pending', 'queue.group.finished',
     'queue.empty', 'queue.unavailable', 'queue.readonly', 'queue.view',
     'queue.pendingLabel', 'queue.runningMeta', 'queue.pendingIndex',
-    'queue.runIndex', 'queue.finishedMeta', 'queue.failedMeta', 'queue.cancelledMeta',
+    'queue.runIndex', 'queue.durationMeta',
     'task.title',
     'task.state.running', 'task.state.pending', 'task.state.finished',
     'task.state.failed', 'task.state.cancelled',
@@ -247,4 +247,33 @@ test('every task state composes to a translated label', () => {
     assert.equal(typeof dicts.zh[key], 'string', `zh.${key}`);
     assert.equal(typeof dicts.en[key], 'string', `en.${key}`);
   }
+});
+
+/**
+ * A finished row shows two distinct things: which run it was (`#3`) and how it
+ * ended (`已完成` / `失败`). Dropping either one loses information — without the
+ * number a batch is indistinguishable, and without the state word a failed run
+ * looks exactly like a successful one in the list.
+ */
+test('finished rows carry both a run number and a state word', () => {
+  const { ctx, dictionaries } = makeCtx();
+  loaded[0].factory(fakeRequire).apply(ctx);
+  const zh = dictionaries[0].dicts.zh;
+  const en = dictionaries[0].dicts.en;
+
+  // The number is `#N`, matching the pending rows' numbering style.
+  assert.match(zh['queue.runIndex'], /#/, 'zh run number is written with #');
+  assert.match(zh['queue.runIndex'], /\{n\}/, 'zh run number interpolates the counter');
+  assert.match(en['queue.runIndex'], /#/, 'en run number is written with #');
+
+  // And the state words are the same ones the dialog header uses, so the list
+  // and the detail view cannot disagree about what "this row" means.
+  for (const state of ['finished', 'failed', 'cancelled']) {
+    assert.equal(
+      typeof zh[`task.state.${state}`],
+      'string',
+      `zh task.state.${state} must exist for the finished row`,
+    );
+  }
+  assert.notEqual(zh['task.state.finished'], zh['task.state.failed'], 'the two states read differently');
 });

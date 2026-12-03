@@ -99,10 +99,8 @@ window.__ModuleLoader__.load({
       'queue.pendingLabel': '排队中',
       'queue.runningMeta': '{percent}% · 已用 {time}',
       'queue.pendingIndex': '#{n}',
-      'queue.runIndex': '第 {n} 个',
-      'queue.finishedMeta': '耗时 {time}',
-      'queue.failedMeta': '失败 · {time}',
-      'queue.cancelledMeta': '已中断 · {time}',
+      'queue.runIndex': '#{n}',
+      'queue.durationMeta': '耗时 {time}',
 
       // Task detail dialog
       'task.title': '任务详情',
@@ -204,10 +202,8 @@ window.__ModuleLoader__.load({
       'queue.pendingLabel': 'Queued',
       'queue.runningMeta': '{percent}% · {time} elapsed',
       'queue.pendingIndex': '#{n}',
-      'queue.runIndex': 'Run {n}',
-      'queue.finishedMeta': 'took {time}',
-      'queue.failedMeta': 'failed · {time}',
-      'queue.cancelledMeta': 'interrupted · {time}',
+      'queue.runIndex': '#{n}',
+      'queue.durationMeta': 'took {time}',
 
       // Task detail dialog
       'task.title': 'Task details',
@@ -1048,27 +1044,25 @@ window.__ModuleLoader__.load({
         name = Number.isFinite(row.index) ? fill(t('queue.pendingIndex'), { n: row.index }) : '';
         meta = t('queue.pendingLabel');
       } else {
-        // Finished rows: the execution number and clock time are what let a
-        // batch be told apart. "耗时 1:23" alone cannot answer "which one ran
-        // first" when six prompts finish minutes apart.
+        // Finished rows need two separate things: which run this was, and how it
+        // ended. The number is the row's identity (a batch submitted together
+        // shares its create_time to within milliseconds, so only the execution
+        // order tells them apart), and the state word says whether it produced
+        // images — "完成" and "失败" otherwise look identical in a list.
         var duration = formatDuration(row.durationMs);
-        var runLabel = Number.isFinite(row.runIndex) ? fill(t('queue.runIndex'), { n: row.runIndex }) : '';
         var clock = formatClock(row.finishedAt);
-        if (state === 'failed') {
-          name = t('task.state.failed');
-          meta = duration ? fill(t('queue.failedMeta'), { time: duration }) : '';
-        } else if (state === 'cancelled') {
-          name = t('task.state.cancelled');
-          meta = duration ? fill(t('queue.cancelledMeta'), { time: duration }) : '';
-        } else {
-          name = runLabel || t('task.state.finished');
-          meta = duration ? fill(t('queue.finishedMeta'), { time: duration }) : '';
-        }
-        // The run number is the row's identity, so it goes first and in the
-        // accent colour; the finish clock follows the duration.
-        if (runLabel && state !== 'failed' && state !== 'cancelled') {
-          meta = clock ? meta + ' · ' + clock : meta;
-        }
+        var stateWord = state === 'failed'
+          ? t('task.state.failed')
+          : state === 'cancelled'
+            ? t('task.state.cancelled')
+            : t('task.state.finished');
+
+        name = Number.isFinite(row.runIndex) ? fill(t('queue.runIndex'), { n: row.runIndex }) : stateWord;
+
+        var metaParts = [stateWord];
+        if (duration) metaParts.push(fill(t('queue.durationMeta'), { time: duration }));
+        if (clock) metaParts.push(clock);
+        meta = metaParts.join(' · ');
       }
 
       return h('div', { className: 'cfp-qrow' },
