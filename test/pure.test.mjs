@@ -659,3 +659,77 @@ test('batch progress never rewinds as jobs are picked up', () => {
     prev = snap.overallPercent;
   }
 });
+
+test('a second job starts running, not stuck on the previous "finished"', () => {
+  // The reported bug: after the first image finished, the chip stayed on
+  // 已完成 100% while the next job was already sampling. Two separate causes,
+  // both here:
+  //   1. `const batchPercent` was reassigned by the monotonic lock, throwing a
+  //      TypeError on every poll and freezing the snapshot at the last good
+  //      state;
+  //   2. even without the throw, the previous batch's 100% won the monotonic
+  //      lock, so the new job's figure could never show.
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+
+  // First job runs and completes with nothing queued.
+  t.update({
+    now: 0,
+    running: { promptId: 'A', prompt: g },
+    queueDepth: 0,
+    bridge: { prompt_id: 'A', nodes: { 8: { state: 'running', value: 50, max: 50 } } },
+  });
+  const first = t.update({
+    now: 1000,
+    running: null,
+    queueDepth: 0,
+    job: { status: 'completed', execution_start_time: 0, execution_end_time: 1000 },
+  });
+  assert.equal(first.status, 'finished');
+  assert.equal(first.overallPercent, 100, 'a single job with nothing queued is 100%');
+
+  // Immediately after, the next job starts with two more behind it.
+  const second = t.update({
+    now: 2000,
+    running: { promptId: 'B', prompt: g },
+    queueDepth: 2,
+    bridge: { prompt_id: 'B', nodes: { 8: { state: 'running', value: 5, max: 50 } } },
+  });
+  assert.equal(second.status, 'running', 'the chip must switch back to running');
+  assert.equal(second.promptId, 'B', 'and track the new job');
+  assert.ok(
+    second.overallPercent < 20,
+    `the new batch must not inherit the previous 100%, got ${second.overallPercent}`,
+  );
+});
+
+test('the batch figure keeps climbing across consecutive jobs', () => {
+  // Three jobs queued: each completion must advance the total, and only the
+  // last one may read 100.
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+  const seen = [];
+
+  // Job 1 of 3.
+  t.update({ now: 0, running: { promptId: 'j1', prompt: g }, queueDepth: 2,
+    bridge: { prompt_id: 'j1', nodes: { 8: { state: 'running', value: 50, max: 50 } } } });
+  seen.push(t.update({ now: 1000, running: null, queueDepth: 2,
+    job: { status: 'completed', execution_start_time: 0, execution_end_time: 1000 } }).overallPercent);
+
+  // Job 2 of 3.
+  t.update({ now: 2000, running: { promptId: 'j2', prompt: g }, queueDepth: 1,
+    bridge: { prompt_id: 'j2', nodes: { 8: { state: 'running', value: 50, max: 50 } } } });
+  seen.push(t.update({ now: 3000, running: null, queueDepth: 1,
+    job: { status: 'completed', execution_start_time: 2000, execution_end_time: 3000 } }).overallPercent);
+
+  // Job 3 of 3 — the last one, nothing queued behind it.
+  t.update({ now: 4000, running: { promptId: 'j3', prompt: g }, queueDepth: 0,
+    bridge: { prompt_id: 'j3', nodes: { 8: { state: 'running', value: 50, max: 50 } } } });
+  seen.push(t.update({ now: 5000, running: null, queueDepth: 0,
+    job: { status: 'completed', execution_start_time: 4000, execution_end_time: 5000 } }).overallPercent);
+
+  for (let i = 1; i < seen.length; i += 1) {
+    assert.ok(seen[i] >= seen[i - 1], `total went backwards: ${seen.join(' -> ')}`);
+  }
+  assert.equal(Math.round(seen[seen.length - 1]), 100, 'the last job completes the batch');
+});
