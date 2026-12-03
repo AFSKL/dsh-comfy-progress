@@ -44,7 +44,10 @@ jobs:
           node --check index.js
           node --check client.js
           node --check lib/pure.js
+          node --check lib/tasks.js
           node test/pure.test.mjs
+          node test/tasks.test.mjs
+          node test/queue-routes.test.mjs
           node test/client.smoke.mjs
           node test/position.test.mjs
           node test/color-pipeline.test.mjs
@@ -95,16 +98,53 @@ jobs:
           mkdir -p verify
           unzip -q "${{ steps.zip.outputs.zip }}" -d verify
           P="verify/dsh-comfy-progress"
-          test -f "$P/package.json"   || { echo "package.json missing"; exit 1; }
-          test -f "$P/index.js"       || { echo "index.js missing"; exit 1; }
-          test -f "$P/client.js"      || { echo "client.js missing"; exit 1; }
-          test -f "$P/lib/pure.js"    || { echo "lib/pure.js missing"; exit 1; }
-          test -f "$P/locale/zh.json" || { echo "locale/zh.json missing"; exit 1; }
-          test -f "$P/comfyui-node/dsh_progress_bridge/__init__.py" \
-            || { echo "bridge node missing"; exit 1; }
-          test -d "$P/test"           && { echo "test/ should not ship"; exit 1; }
+
+          # Every runtime file package.json#files promises, plus the licence the
+          # MIT terms require us to ship. `npm pack` silently omits a path that
+          # no longer exists, so a rename can produce a zip that still "builds"
+          # but crashes on install — each entry below is a file the plugin
+          # imports at runtime or must legally include.
+          #
+          # package.json is not listed because npm always packs it regardless of
+          # the `files` field, so asserting it proves nothing.
+          for f in \
+            index.js \
+            client.js \
+            cordis.patch.yml \
+            lib/pure.js \
+            lib/tasks.js \
+            locale/zh.json \
+            locale/en.json \
+            icon.svg \
+            README.md \
+            LICENSE \
+            comfyui-node/dsh_progress_bridge/__init__.py
+          do
+            test -f "$P/$f" || { echo "missing from the archive: $f"; exit 1; }
+          done
+
+          # test/ and .github/ are development-only; shipping them would make
+          # the archive larger and invite people to run checks that need a
+          # profile checkout.
+          #
+          # `if ... then` rather than `test -d ... &&`: under `set -e` the `&&`
+          # form makes a *missing* directory (the good case) the failing branch,
+          # and the step would abort. This form only fails when it should.
+          if [ -d "$P/test" ]; then echo "test/ should not ship"; exit 1; fi
+          if [ -d "$P/.github" ]; then echo ".github should not ship"; exit 1; fi
+
+          # The bundled sources must at least parse; a syntax error here means
+          # the archive installs and then fails to activate the Host row.
           node --check "$P/index.js"
           node --check "$P/client.js"
+          node --check "$P/lib/pure.js"
+          node --check "$P/lib/tasks.js"
+
+          # index.js imports ./lib/tasks.js at module scope: if it is missing the
+          # Host row throws on activation, which takes the whole web boot down.
+          grep -q "lib/tasks.js" "$P/index.js" \
+            || { echo "index.js no longer imports lib/tasks.js — update this check"; exit 1; }
+
           echo "zip verified: version $(node -p "require('./verify/dsh-comfy-progress/package.json').version")"
 
       # Manual runs stop here: downloadable from the run page, no Release.

@@ -41,6 +41,7 @@ jobs:
           node --check index.js
           node --check client.js
           node --check lib/pure.js
+          node --check lib/tasks.js
           for f in test/*.mjs; do node --check "$f"; done
 
       - name: Validate JSON
@@ -52,6 +53,16 @@ jobs:
 
       - name: Core logic
         run: node test/pure.test.mjs
+
+      # Prompt extraction, queue normalisation, and the two history payload
+      # shapes. Pure functions, so this is fast and needs no server.
+      - name: Task queue logic
+        run: node test/tasks.test.mjs
+
+      # Drives /api/task and /api/image against a local fake ComfyUI. Binds to
+      # 127.0.0.1 on an ephemeral port, so it runs on both CI runners.
+      - name: Task routes
+        run: node test/queue-routes.test.mjs
 
       - name: Client bundle shape
         run: node test/client.smoke.mjs
