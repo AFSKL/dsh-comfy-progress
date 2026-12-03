@@ -159,6 +159,32 @@ test('the divider is a 1px rule with margins on both sides', () => {
   assert.ok(/margin:0 4px/.test(block), 'divider has the same margin on both sides');
 });
 
+test('the panel content is border-box, matching the design draft', () => {
+  // The draft sets `*{box-sizing:border-box}` globally. This stylesheet is
+  // injected into a live app and must not ship a universal selector, so the two
+  // surfaces scope it themselves. Without it every `padding` is added on top of
+  // the declared size: a row with min-height:30px and padding 6px became 42px,
+  // which made the panel read as wider than the draft even though both are
+  // 340px — the extra height changed its proportions.
+  assert.ok(
+    /\.cfp-panel\{[^}]*box-sizing:border-box/.test(CSS),
+    'the panel is border-box',
+  );
+  assert.ok(
+    /\.cfp-panel \*,[^{]*\{box-sizing:border-box\}/.test(CSS),
+    'the panel scopes border-box to its descendants',
+  );
+  assert.ok(
+    /\.cfp-mask \*,[^{]*\{box-sizing:border-box\}/.test(CSS),
+    'the dialog scopes border-box to its descendants',
+  );
+  // A bare universal selector would re-layout all of DSH.
+  assert.ok(
+    !/(^|[},])\s*\*\s*\{[^}]*box-sizing/.test(CSS),
+    'never ship a universal box-sizing rule into the host app',
+  );
+});
+
 test('the toggle and the pin share their geometry', () => {
   const toggle = CSS.slice(CSS.indexOf('.cfp-toggle{'), CSS.indexOf('.cfp-toggle{') + 400);
   const pin = CSS.slice(CSS.indexOf('.cfp-pin{'), CSS.indexOf('.cfp-pin{') + 400);

@@ -186,3 +186,21 @@ test('the panel flips above the chip when there is no room below', () => {
   assert.ok(/above/.test(block), 'it computes an above-the-chip position');
   assert.ok(/Math\.max\(4, Math\.min\(left/.test(block), 'the panel is clamped inside the window horizontally');
 });
+
+test('closing a task dialog returns to the open panel', () => {
+  // Inspecting several tasks in a row is the common case: compare two finished
+  // runs, then a queued one. If closing a dialog collapsed the panel, every
+  // close would cost another click to get back in.
+  const block = SRC.slice(SRC.indexOf('function useQueuePanel'), SRC.indexOf('function QueueRow'));
+  assert.ok(/reopenAfterDialog/.test(block), 'the hook exposes a reopen action');
+  assert.ok(
+    /function reopenAfterDialog\(\)[^{]*\{[^}]*setOpen\(true\)/.test(block),
+    'reopening actually opens the panel',
+  );
+
+  // And the dialog's close path must call it, not just clear the active task.
+  const closePath = SRC.slice(SRC.indexOf("key: 'dialog'"), SRC.indexOf("key: 'dialog'") + 900);
+  assert.ok(/onClose/.test(closePath), 'the dialog has a close handler');
+  assert.ok(/setActive\(null\)/.test(closePath), 'it clears the active task');
+  assert.ok(/reopenAfterDialog\(\)/.test(closePath), 'and it restores the panel');
+});

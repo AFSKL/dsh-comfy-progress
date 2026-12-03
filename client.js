@@ -398,11 +398,22 @@ window.__ModuleLoader__.load({
       // Fixed surface = layer-1 (a floating panel reads as the same material as
       // the chip it hangs from), hover = button-floating-hover, recessed
       // fills = bg-skeleton.
+      //
+      // Every rule below carries `box-sizing:border-box`. The design draft sets
+      // it globally with `*{box-sizing:border-box}`, and this stylesheet cannot:
+      // it is injected into a live app, so a universal selector would re-layout
+      // the whole DSH UI. Without it, `padding:6px 8px` is ADDED to the declared
+      // sizes instead of being absorbed, which made each row 42px tall where the
+      // design has 30px — the panel looked wider than the draft even though both
+      // were 340px, because the extra height changed its proportions.
       '.cfp-panel{position:fixed;z-index:2147483001;width:340px;max-height:min(60vh,420px);' +
       'display:flex;flex-direction:column;border:0.5px solid var(--dsw-alias-border-l1);' +
+      'box-sizing:border-box;' +
       'border-radius:10px;background:var(--dsw-alias-bg-layer-1);' +
       'box-shadow:0 10px 32px rgba(0,0,0,.18);overflow:hidden;font-size:12px;' +
       'pointer-events:auto;user-select:text}' +
+      '.cfp-panel *,.cfp-panel *::before,.cfp-panel *::after,' +
+      '.cfp-mask *,.cfp-mask *::before,.cfp-mask *::after{box-sizing:border-box}' +
       '.cfp-panelScroll{overflow-y:auto;padding:4px 0 2px;overscroll-behavior:contain}' +
       '.cfp-group+.cfp-group{border-top:1px solid var(--dsw-alias-border-l1)}' +
       '.cfp-groupHead{display:flex;align-items:center;gap:6px;padding:7px 12px 5px;' +
@@ -1009,10 +1020,32 @@ window.__ModuleLoader__.load({
         setOpen(false);
       }
 
+      // Whether the panel was open when the current dialog was opened. A ref
+      // rather than state: it is read once, on close, and changing it must not
+      // re-render anything.
+      var panelWasOpen = React.useRef(false);
+
+      function rememberPanelState(wasOpen) {
+        panelWasOpen.current = wasOpen;
+      }
+
+      /**
+       * Put the panel back after a dialog closes.
+       *
+       * The panel always opens when a row's "view" button is pressed, so this is
+       * normally a no-op; it exists for the path where the panel was already
+       * collapsed for some other reason and the dialog was opened directly.
+       */
+      function reopenAfterDialog() {
+        if (panelWasOpen.current !== false) setOpen(true);
+      }
+
       return {
         open: open,
         toggle: toggle,
         close: close,
+        rememberPanelState: rememberPanelState,
+        reopenAfterDialog: reopenAfterDialog,
         rows: rows,
         running: running,
         pending: pending,
@@ -1746,6 +1779,9 @@ window.__ModuleLoader__.load({
               queue: queue,
               onOpenTask: function (id, taskState) {
                 queue.setActive({ id: id, state: taskState });
+                // Remember that the panel was open when the dialog was opened,
+                // so closing the dialog can put the user back where they were.
+                queue.rememberPanelState(queue.open);
                 queue.close();
               },
             })
@@ -1756,7 +1792,13 @@ window.__ModuleLoader__.load({
               t: t,
               taskId: queue.active.id,
               initialState: queue.active.state,
-              onClose: function () { queue.setActive(null); },
+              // Reopening the panel here is what makes inspecting several tasks
+              // in a row cheap: without it every close drops the user back to a
+              // collapsed chip and costs another click to get back in.
+              onClose: function () {
+                queue.setActive(null);
+                queue.reopenAfterDialog();
+              },
             })
           : null
       );
