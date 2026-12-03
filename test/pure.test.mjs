@@ -547,3 +547,115 @@ test('tracker: a new prompt id resets stages instead of inheriting them', () => 
   assert.equal(snap.stepMax, 20);
   assert.equal(snap.elapsedMs, 0);
 });
+
+// --- batch progress ----------------------------------------------------------
+//
+// "Total" answers "how much of what I queued is done". It used to answer "is
+// this job done", so a finished job read 100% while three prompts were still
+// waiting behind it — the reported bug.
+
+test('total stays below 100 while other prompts are still queued', () => {
+  const t = new ComfyProgressTracker();
+  const g = graph(50);
+  // One job running with three still queued behind it: the batch is four jobs.
+  const running = t.update({
+    now: 1000,
+    running: { promptId: 'p1', prompt: g },
+    queueDepth: 3,
+    bridge: { prompt_id: 'p1', nodes: { 8: { state: 'running', value: 25, max: 50 } } },
+  });
+  assert.ok(running.overallPercent > 0, 'some of the batch is done');
+  assert.ok(
+    running.overallPercent < 25,
+    `one job half-done out of four must stay under 25%, got ${running.overallPercent}`,
+  );
+});
+
+test('a finished job is not 100% of the batch while others are queued', () => {
+  const t = new ComfyProgressTracker();
+  const g = graph(50);
+  t.update({
+    now: 0,
+    running: { promptId: 'p1', prompt: g },
+    queueDepth: 2,
+    bridge: { prompt_id: 'p1', nodes: { 8: { state: 'running', value: 50, max: 50 } } },
+  });
+  const done = t.update({
+    now: 1000,
+    running: null,
+    queueDepth: 2,
+    job: { status: 'completed', execution_start_time: 0, execution_end_time: 1000 },
+  });
+  assert.equal(done.status, 'finished');
+  // The job finished, but two prompts are still waiting: the batch is 1 of 3.
+  assert.ok(
+    done.overallPercent < 100,
+    `a finished job with two queued must not read 100%, got ${done.overallPercent}`,
+  );
+  assert.equal(Math.round(done.overallPercent), 33, 'one of three jobs done');
+});
+
+test('the finished chip does not pin total at 100 either', () => {
+  // After a job ends the chip stays in the "finished" state for showFinishedMs.
+  // That window is exactly when the queue behind it is still draining, so the
+  // held state must use the batch figure too.
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+  t.update({
+    now: 0,
+    running: { promptId: 'p1', prompt: g },
+    queueDepth: 1,
+    bridge: { prompt_id: 'p1', nodes: { 8: { state: 'running', value: 50, max: 50 } } },
+  });
+  t.update({
+    now: 1000,
+    running: null,
+    queueDepth: 1,
+    job: { status: 'completed', execution_start_time: 0, execution_end_time: 1000 },
+  });
+  // Still inside the showFinishedMs window, with one prompt queued.
+  const held = t.update({ now: 1500, running: null, queueDepth: 1 });
+  assert.equal(held.status, 'finished');
+  assert.equal(Math.round(held.overallPercent), 50, 'one of two jobs done');
+});
+
+test('a single job with nothing queued still reaches 100', () => {
+  // The counter must not break the normal case: one prompt, nothing behind it.
+  const t = new ComfyProgressTracker();
+  const g = graph(50);
+  t.update({
+    now: 0,
+    running: { promptId: 'p1', prompt: g },
+    queueDepth: 0,
+    bridge: { prompt_id: 'p1', nodes: { 8: { state: 'running', value: 50, max: 50 } } },
+  });
+  const done = t.update({
+    now: 1000,
+    running: null,
+    queueDepth: 0,
+    job: { status: 'completed', execution_start_time: 0, execution_end_time: 1000 },
+  });
+  assert.equal(done.overallPercent, 100);
+});
+
+test('batch progress never rewinds as jobs are picked up', () => {
+  // queueDepth shrinks each time a prompt starts, which would otherwise make the
+  // divisor smaller and the ratio jump around. The monotonic lock keeps it sane.
+  const t = new ComfyProgressTracker();
+  const g = graph(50);
+  let prev = 0;
+  const depths = [5, 4, 3, 2, 1, 0];
+  for (let i = 0; i < depths.length; i += 1) {
+    const snap = t.update({
+      now: 1000 * (i + 1),
+      running: { promptId: 'p' + i, prompt: g },
+      queueDepth: depths[i],
+      bridge: { prompt_id: 'p' + i, nodes: { 8: { state: 'running', value: 25, max: 50 } } },
+    });
+    assert.ok(
+      snap.overallPercent >= prev - 1e-9,
+      `total went backwards at step ${i}: ${prev} -> ${snap.overallPercent}`,
+    );
+    prev = snap.overallPercent;
+  }
+});
