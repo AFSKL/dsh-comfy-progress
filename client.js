@@ -514,15 +514,28 @@ window.__ModuleLoader__.load({
       'text-align:center;color:var(--dsw-alias-label-tertiary);font-size:11.5px}' +
       // The seed sits on its own line right under the image, where it reads as
       // part of "what produced this" rather than as one more paragraph of prompt.
-      '.cfp-seedRow{display:flex;align-items:center;gap:8px;padding:6px 10px;' +
+      //
+      // The box hugs its contents (`width:fit-content` + `max-width:100%`): a
+      // full-width grey bar for a five-digit number looked like a form field and
+      // drew attention away from the image above it. The copy button stays
+      // inside, pinned right.
+      '.cfp-seedRow{display:flex;align-items:center;gap:8px;padding:5px 6px 5px 10px;' +
+      'width:fit-content;max-width:100%;box-sizing:border-box;' +
       'border:1px solid var(--dsw-alias-border-l1);border-radius:8px;' +
       'background:var(--dsw-alias-bg-skeleton,rgba(0,0,0,.04))}' +
       '.cfp-seedLabel{font-size:11px;letter-spacing:.03em;' +
       'color:var(--dsw-alias-label-tertiary);flex:0 0 auto}' +
-      '.cfp-seedValue{font-family:var(--dsw-font-mono,ui-monospace,monospace);font-size:12.5px;' +
+      // Same face as the prompt text below, not a monospace one: the seed is read
+      // as part of the same block, and mixing a code font into a prose dialog
+      // made the row look like a different kind of field.
+      '.cfp-seedValue{font-family:inherit;font-size:12px;' +
       'color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;' +
-      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}' +
-      '.cfp-seedCopy{margin-left:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;' +
+      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all;' +
+      'flex:0 1 auto;min-width:0}' +
+      // `margin-left:auto` would collapse to 0 here: the row is fit-content, so
+      // there is no free space for auto to distribute. A small fixed gap keeps
+      // the button beside the number instead of jammed against it.
+      '.cfp-seedCopy{margin-left:4px;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;' +
       'background:transparent;color:var(--dsw-alias-label-tertiary);font-family:inherit;' +
       'font-size:10.5px;padding:2px 7px;cursor:pointer;flex:0 0 auto}' +
       '.cfp-seedCopy:hover{color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +

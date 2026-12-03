@@ -289,14 +289,27 @@ test('the seed sits between the image and the prompt', () => {
 });
 
 test('the seed row is a distinct, readable surface', () => {
-  const row = CSS.slice(CSS.indexOf('.cfp-seedRow{'), CSS.indexOf('.cfp-seedRow{') + 400);
+  const row = CSS.slice(CSS.indexOf('.cfp-seedRow{'), CSS.indexOf('.cfp-seedRow{') + 500);
   assert.ok(/display:flex/.test(row), 'label and value sit on one line');
-  // Monospace + tabular figures: a seed is a number to compare and copy, and
-  // proportional digits make two seeds look different at a glance.
+  // The box hugs the number instead of spanning the card: a full-width grey bar
+  // for five digits reads like a form field and pulls focus off the image.
+  assert.ok(/width:fit-content/.test(row), 'the row is only as wide as its contents');
+  assert.ok(/max-width:100%/.test(row), 'but never overflows the dialog');
+
   const value = CSS.slice(CSS.indexOf('.cfp-seedValue{'), CSS.indexOf('.cfp-seedValue{') + 400);
-  assert.ok(/mono/.test(value), 'the value is monospaced');
-  assert.ok(/tabular-nums/.test(value), 'digits align');
+  // Same face as the prompt boxes: the seed belongs to the same block of text,
+  // and a code font made the row look like a different kind of field.
+  assert.ok(/font-family:inherit/.test(value), 'the value inherits the dialog font');
+  assert.ok(!/mono/.test(value), 'not a monospace face');
+  assert.ok(/tabular-nums/.test(value), 'digits still align between two seeds');
   assert.ok(/user-select:all/.test(value), 'one click selects the whole seed');
+
+  // The button stays inside the box, beside the number.
+  const copy = CSS.slice(CSS.indexOf('.cfp-seedCopy{'), CSS.indexOf('.cfp-seedCopy{') + 400);
+  assert.ok(
+    !/margin-left:auto/.test(copy),
+    'auto margin collapses in a fit-content row; the button would lose its gap',
+  );
 });
 
 // --- surface tokens ----------------------------------------------------------
