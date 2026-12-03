@@ -12,9 +12,7 @@
 import { ComfyProgressTracker, parseTqdmDump } from './lib/pure.js';
 import {
   normalizeQueueEntries,
-  normalizeJobsResponse,
-  normalizeHistoryResponse,
-  orderFinished,
+  groupIntoRounds,
   summarizeTask,
   extractImages,
   imageAt,
@@ -246,11 +244,20 @@ export function apply(ctx, config) {
   const QUEUE_STALE_MS = 15000;
 
   let queueState = { running: [], pending: [], updatedAt: 0 };
+  // Tasks this process has watched run to completion, in the order ComfyUI
+  // finished them. Deliberately in-memory only: a reload (the unlag button) or
+  // an app restart clears it, so the panel only ever lists what happened in this
+  // session. That is the point — a persisted list would mix a previous batch
+  // with the current one and there would be no way to tell them apart.
   let historyState = { rows: [], ok: true, updatedAt: 0 };
   let lastHistoryProbe = 0;
   let historyInFlight = false;
   /** promptId -> { prompt, outputs, state, task, cachedAt } */
   const taskCache = new Map();
+  /** promptId -> 'running' | 'pending' — what we saw last poll, for edge detection. */
+  const lastSeenState = new Map();
+  /** promptId -> prompt graph, captured while it was still queued. */
+  const promptByPromptId = new Map();
 
   const TERMINAL_STATES = new Set(['finished', 'failed', 'cancelled']);
 
@@ -349,47 +356,101 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Finished jobs, from the cheapest source that works.
+   * Notice tasks that left the live queue, and record how they ended.
    *
-   * `/api/jobs` is preferred: it returns summaries without the prompt graphs, so
-   * the payload stays small even with a long history. It only exists on newer
-   * ComfyUI builds, hence the `/history` fallback, which does carry graphs.
+   * This replaces the old approach of reading ComfyUI's own history. That list
+   * mixes everything ComfyUI has ever run with the current batch, so #1..#10
+   * could not tell a task from this round apart from one from twenty minutes ago.
+   * Watching the queue means the list contains exactly the tasks this session
+   * saw run, in the order they finished, and nothing else.
+   *
+   * A task "leaves the queue" when it was in `running`/`pending` last poll and is
+   * in neither now. That transition is what triggers the one `/api/jobs/{id}`
+   * lookup needed to learn its outcome, which is cheap because it happens once
+   * per task rather than on a timer.
    */
-  async function refreshHistory() {
-    if (historyInFlight || stopped || cfg.historyCount <= 0) return;
-    const now = Date.now();
-    if (now - lastHistoryProbe < HISTORY_MIN_INTERVAL_MS) return;
-    lastHistoryProbe = now;
+  async function recordFinished() {
+    const live = new Set();
+    for (const row of queueState.running) live.add(row.id);
+    for (const row of queueState.pending) live.add(row.id);
+
+    const gone = [];
+    for (const id of lastSeenState.keys()) {
+      if (!live.has(id)) gone.push(id);
+    }
+    if (!gone.length) return;
+
     historyInFlight = true;
     try {
-      const base = `${cfg.baseUrl}`;
-      let rows = null;
-      try {
-        const jobs = await getJson(
-          `${base}/api/jobs?limit=${cfg.historyCount}&status=completed,failed,cancelled&sort_by=created_at&sort_order=desc`,
-          cfg.requestTimeoutMs,
-        );
-        rows = normalizeJobsResponse(jobs);
-      } catch {
-        rows = null;
+      for (const id of gone) {
+        lastSeenState.delete(id);
+        // A task known only from a stale poll (queue cleared while ComfyUI was
+        // unreachable) has nothing to report.
+        let job = null;
+        try {
+          job = await getJson(`${cfg.baseUrl}/api/jobs/${encodeURIComponent(id)}`, cfg.requestTimeoutMs);
+        } catch {
+          job = null;
+        }
+        const status = job && typeof job.status === 'string' ? job.status : 'completed';
+        const state = status === 'failed' ? 'failed'
+          : status === 'cancelled' ? 'cancelled'
+            : 'finished';
+        const startedAt = job ? readTimestamp(job.execution_start_time) : null;
+        const finishedAt = job ? readTimestamp(job.execution_end_time) : null;
+
+        const row = {
+          id,
+          state,
+          status,
+          durationMs: startedAt !== null && finishedAt !== null ? Math.round(finishedAt - startedAt) : null,
+          startedAt,
+          finishedAt,
+          createdAt: promptByPromptId.has(id) || job ? readTimestamp(job && job.create_time) : null,
+          imageCount: job && Number.isFinite(Number(job.previewable_outputs_count))
+            ? Number(job.previewable_outputs_count)
+            : null,
+          prompt: promptByPromptId.get(id) || null,
+        };
+        promptByPromptId.delete(id);
+
+        // Replace an earlier row for the same id (a task that was cancelled and
+        // re-submitted keeps one entry, the newest).
+        const existing = historyState.rows.findIndex((r) => r.id === id);
+        if (existing >= 0) historyState.rows.splice(existing, 1);
+        historyState.rows.push(row);
+
+        // The dialog will want the graph and outputs; keep them so opening it
+        // does not need another request.
+        if (job) {
+          const graph = job.workflow && job.workflow.prompt;
+          cacheTask(id, {
+            prompt: graph && typeof graph === 'object' ? graph : row.prompt,
+            outputs: job.outputs && typeof job.outputs === 'object' ? job.outputs : null,
+            state,
+            task: row,
+            cachedAt: Date.now(),
+          });
+        }
       }
-      if (!rows) {
-        const history = await getJson(`${base}/history?max_items=${cfg.historyCount}`, cfg.requestTimeoutMs);
-        rows = normalizeHistoryResponse(history);
+
+      // Keep only the newest `historyCount` rounds' worth; the panel only ever
+      // renders that many, and an unbounded list would grow for a long session.
+      const limit = Math.max(1, cfg.historyCount);
+      if (historyState.rows.length > limit) {
+        historyState.rows = historyState.rows.slice(historyState.rows.length - limit);
       }
-      // `orderFinished` sorts by execution start (create_time is useless for a
-      // batch: six prompts submitted together differ by milliseconds) and
-      // numbers the runs. Keep the oldest-first order for numbering, then show
-      // newest first in the panel.
-      const ordered = orderFinished(rows.slice(0, cfg.historyCount));
-      historyState = { rows: ordered, ok: true, updatedAt: now };
-    } catch {
-      // A missing history must never affect the progress bar: mark it stale and
-      // let the panel say so, but leave the snapshot's main fields alone.
-      historyState = { rows: historyState.rows, ok: false, updatedAt: now };
+      historyState.ok = true;
+      historyState.updatedAt = Date.now();
     } finally {
       historyInFlight = false;
     }
+  }
+
+  /** Epoch milliseconds from a ComfyUI timestamp, or null. */
+  function readTimestamp(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : null;
   }
 
   /** Re-derive the effective config from patch defaults + saved overrides. */
@@ -443,19 +504,21 @@ export function apply(ctx, config) {
         rows.push({ id: row.id, state: 'pending', index: row.index });
       }
     }
-    if (cfg.historyCount > 0) {
-      // Newest run first: the thing that just finished is what the user is
-      // looking for, but each row keeps its `runIndex` so "which one ran first"
-      // is still answerable from the number.
-      for (let i = historyState.rows.length - 1; i >= 0; i -= 1) {
-        const job = historyState.rows[i];
+    if (cfg.historyCount > 0 && historyState.rows.length) {
+      // Number the rounds first, then present newest-first: the user wants the
+      // task that just finished at the top, but `#2.1` must still mean "first
+      // task of the second batch" wherever it is shown.
+      const numbered = groupIntoRounds(historyState.rows);
+      for (let i = numbered.length - 1; i >= 0; i -= 1) {
+        const job = numbered[i];
         if (!job || !job.id) continue;
         rows.push({
           id: job.id,
           state: job.state || 'finished',
           index: null,
-          // 1-based position in execution order — stable for the whole batch.
-          runIndex: Number.isFinite(job.runIndex) ? job.runIndex : null,
+          roundIndex: job.roundIndex,
+          roundPos: job.roundPos,
+          runIndex: job.runIndex,
           durationMs: job.durationMs,
           startedAt: job.startedAt,
           finishedAt: job.finishedAt,
@@ -491,6 +554,19 @@ export function apply(ctx, config) {
       const board = normalizeQueueEntries(queue);
       queueState = { running: board.running, pending: board.pending, updatedAt: Date.now() };
 
+      // Remember what is in flight and the prompt graph it was submitted with.
+      // A queued task's graph is only available from `/queue`; once the task
+      // finishes ComfyUI keeps it, but capturing it here means the panel never
+      // has to ask twice.
+      for (const row of board.running) {
+        lastSeenState.set(row.id, 'running');
+        if (row.prompt && !promptByPromptId.has(row.id)) promptByPromptId.set(row.id, row.prompt);
+      }
+      for (const row of board.pending) {
+        lastSeenState.set(row.id, 'pending');
+        if (row.prompt && !promptByPromptId.has(row.id)) promptByPromptId.set(row.id, row.prompt);
+      }
+
       let bridge = null;
       let logs = null;
       if (running) {
@@ -525,10 +601,10 @@ export function apply(ctx, config) {
       }
 
       tracker.update({ now: performance.now(), running, queueDepth, bridge, logs, job });
-      // Deliberately not awaited: a slow history endpoint must not delay the
-      // progress bar's next sample. The function rate-limits itself and marks
-      // historyState.ok = false on failure.
-      refreshHistory().catch(() => {});
+      // Record anything that just left the queue. Not awaited: a slow lookup must
+      // not delay the progress bar's next sample, and `recordFinished` guards
+      // itself against overlapping runs.
+      if (!historyInFlight) recordFinished().catch(() => {});
     } finally {
       inFlight = false;
       schedule();

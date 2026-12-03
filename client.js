@@ -1162,7 +1162,9 @@ window.__ModuleLoader__.load({
             ? t('task.state.cancelled')
             : t('task.state.finished');
 
-        name = Number.isFinite(row.runIndex) ? fill(t('queue.runIndex'), { n: row.runIndex }) : stateWord;
+        name = Number.isFinite(row.roundIndex) && Number.isFinite(row.roundPos)
+          ? fill(t('queue.runIndex'), { n: row.roundIndex + '.' + row.roundPos })
+          : stateWord;
 
         var metaParts = [stateWord];
         if (duration) metaParts.push(fill(t('queue.durationMeta'), { time: duration }));

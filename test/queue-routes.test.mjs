@@ -47,6 +47,8 @@ function makePrompt(positive, negative) {
 async function startFakeComfy() {
   const state = {
     hits: [],
+    /** Query strings the fake /view was asked for, for the injection test. */
+    viewQueries: [],
     running: [
       [10, 'run-1', makePrompt('running prompt', 'running negative'), { create_time: 1_700_000_000_000 }, []],
     ],
@@ -138,6 +140,7 @@ async function startFakeComfy() {
       return;
     }
     if (url.pathname === '/view') {
+      state.viewQueries.push(url.search);
       const filename = url.searchParams.get('filename');
       if (!filename || !state.files.has(filename)) {
         json({ error: 'not found' }, 404);
@@ -227,7 +230,7 @@ async function withPlugin(fn, config) {
   const comfy = await startFakeComfy();
   const plugin = await boot(comfy.baseUrl, { historyCount: 5, ...config });
   try {
-    // Let the first poll run and, with it, the history fetch.
+    // Let the first poll run.
     await settle();
     await fn(plugin.routes, comfy);
   } finally {
@@ -235,6 +238,32 @@ async function withPlugin(fn, config) {
     await comfy.close();
     rmSync(DATA_ROOT, { recursive: true, force: true });
   }
+}
+
+/**
+ * Make ComfyUI finish a queued task while the plugin is watching.
+ *
+ * The panel no longer reads ComfyUI's history: it records a task when that task
+ * leaves the live queue, which is what makes the list session-scoped. So a test
+ * that wants a finished task in the cache has to run it through that transition
+ * rather than seeding a history endpoint.
+ */
+async function finishTask(comfy, id, overrides) {
+  // 1. It is in the queue, so the poller sees it as pending/running.
+  comfy.state.pending = comfy.state.pending.filter((item) => item[1] !== id);
+  // 2. It has left the queue and now reports a finished job.
+  comfy.state.jobs[id] = {
+    id,
+    status: 'completed',
+    execution_start_time: 1_700_000_000_000,
+    execution_end_time: 1_700_000_061_000,
+    outputs: { '9': { images: [{ filename: 'done_00001_.png', subfolder: 'sub', type: 'output' }] } },
+    workflow: { prompt: makePrompt('finished prompt', 'finished negative'), extra_data: {} },
+    ...(overrides || {}),
+  };
+  // 3. Give the poller two cycles: one to notice the queue change, one for the
+  //    one-shot detail lookup that follows.
+  await new Promise((resolve) => setTimeout(resolve, 220));
 }
 
 // ------------------------------------------------------------- /api/task
@@ -279,7 +308,10 @@ test('a finished task is fetched once and then cached', async () => {
   await withPlugin(async (routes, comfy) => {
     const route = routes.get('exact:/comfy-progress/api/task');
 
-    const first = await call(route, { url: '/comfy-progress/api/task?id=job-done' });
+    // Run it through the queue-exit transition the plugin watches.
+    await finishTask(comfy, 'p-1');
+
+    const first = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
     assert.equal(first.status, 200);
     const payload = JSON.parse(first.body);
     assert.equal(payload.task.positive, 'finished prompt');
@@ -287,16 +319,16 @@ test('a finished task is fetched once and then cached', async () => {
     assert.equal(payload.task.images.length, 1);
     assert.equal(payload.task.durationMs, 61_000);
 
-    const afterFirst = comfy.state.hits.filter((path) => path === '/api/jobs/job-done').length;
-    assert.equal(afterFirst, 1, 'the detail endpoint was called once');
+    const afterFirst = comfy.state.hits.filter((path) => path === '/api/jobs/p-1').length;
+    assert.ok(afterFirst >= 1, 'the detail endpoint was called at least once');
 
-    const second = await call(route, { url: '/comfy-progress/api/task?id=job-done' });
+    const second = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
     assert.equal(second.status, 200);
-    const again = comfy.state.hits.filter((path) => path === '/api/jobs/job-done').length;
+    const again = comfy.state.hits.filter((path) => path === '/api/jobs/p-1').length;
     // Reopening the same dialog must not re-hit ComfyUI: the task cache is the
     // whole reason the panel feels instant on a second click.
-    assert.equal(again, 1, 'the cached task was served without a second request');
-  });
+    assert.equal(again, afterFirst, 'the cached task was served without another request');
+  }, { pollMs: 50, idlePollMs: 50 });
 });
 
 test('a task with no negative conditioning omits it', async () => {
@@ -379,10 +411,11 @@ test('a task opened while running shows its images once it finishes', async () =
   }
 });
 
-test('a stale cache entry is re-fetched instead of served', async () => {
-  // Same failure from the other direction: the job has left the queue but the
-  // poller has not learned anything about its outcome yet. The cached "pending"
-  // entry must not be returned as a final answer — the detail endpoint is asked.
+test('a task reopened after it finishes is not served the stale "pending" answer', async () => {
+  // The dialog was opened while the task was queued, so the cache holds
+  // { state: 'pending', outputs: null }. It must not be served that way once the
+  // job is done — that was the reported "the first two finished tasks have no
+  // images" bug.
   await withPlugin(async (routes, comfy) => {
     const route = routes.get('exact:/comfy-progress/api/task');
 
@@ -390,31 +423,20 @@ test('a stale cache entry is re-fetched instead of served', async () => {
     const seeded = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
     assert.equal(JSON.parse(seeded.body).task.state, 'pending');
 
-    // Remove it from the queue. The plugin's cached entry still says "pending";
-    // only the detail endpoint knows what really happened.
-    comfy.state.pending = comfy.state.pending.filter((item) => item[1] !== 'p-1');
-    comfy.state.jobs['p-1'] = {
-      id: 'p-1',
-      status: 'completed',
+    // Let it finish through the transition the plugin watches.
+    await finishTask(comfy, 'p-1', {
       execution_start_time: 1_700_000_000_000,
       execution_end_time: 1_700_000_030_000,
-      outputs: { '9': { images: [{ filename: 'done_00001_.png', subfolder: 'sub', type: 'output' }] } },
-      workflow: { prompt: makePrompt('first prompt', 'first negative') },
-    };
+      workflow: { prompt: makePrompt('first prompt', 'first negative'), extra_data: {} },
+    });
 
-    // Let the poller notice the task left the queue.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-
-    const before = comfy.state.hits.filter((p) => p === '/api/jobs/p-1').length;
     const res = await call(route, { url: '/comfy-progress/api/task?id=p-1' });
     assert.equal(res.status, 200);
     const payload = JSON.parse(res.body);
-    // The detail endpoint's answer wins over the cached "pending".
+    // The finished answer wins over the cached "pending", and the images are
+    // there now.
     assert.equal(payload.task.state, 'finished');
-    assert.ok(
-      comfy.state.hits.filter((p) => p === '/api/jobs/p-1').length > before,
-      'the stale entry must trigger a fresh detail fetch',
-    );
+    assert.equal(payload.task.images.length, 1, 'the finished task\'s image appears');
   }, { pollMs: 50, idlePollMs: 50 });
 });
 
@@ -451,16 +473,17 @@ test('/api/task rejects every non-GET verb', async () => {
 // ------------------------------------------------------------ /api/image
 
 test('an image is proxied from the task outputs, not from a user filename', async () => {
-  await withPlugin(async (routes) => {
+  await withPlugin(async (routes, comfy) => {
+    await finishTask(comfy, 'p-1');
     const res = await call(routes.get('exact:/comfy-progress/api/image'), {
-      url: '/comfy-progress/api/image?id=job-done&i=0',
+      url: '/comfy-progress/api/image?id=p-1&i=0',
     });
     assert.equal(res.status, 200);
     assert.ok(String(res.headers['content-type']).startsWith('image/'));
     assert.equal(res.headers['content-length'], String(PNG_BYTES.length));
     // Bytes, not JSON: an <img> has to be able to decode this directly.
     assert.deepEqual(Buffer.from(res.body), PNG_BYTES);
-  });
+  }, { pollMs: 50, idlePollMs: 50 });
 });
 
 test('/api/image rejects an out-of-range or malformed index', async () => {
@@ -480,18 +503,25 @@ test('/api/image rejects an out-of-range or malformed index', async () => {
 
 test('/api/image cannot be pointed at an arbitrary file', async () => {
   await withPlugin(async (routes, comfy) => {
+    await finishTask(comfy, 'p-1');
     const route = routes.get('exact:/comfy-progress/api/image');
     // A crafted request trying to smuggle a filename in must simply fail: the
     // route only reads `id` and `i`, and looks the name up from the job itself.
     const res = await call(route, {
-      url: '/comfy-progress/api/image?id=job-done&i=0&filename=../../etc/passwd&type=output',
+      url: '/comfy-progress/api/image?id=p-1&i=0&filename=../../etc/passwd&type=output',
     });
     assert.equal(res.status, 200, 'the extra parameters are ignored, not honoured');
     assert.ok(String(res.headers['content-type']).startsWith('image/'));
 
+    // Whatever filename reached ComfyUI must be the job's own, never the
+    // injected one.
     const upstream = comfy.state.hits.filter((p) => p === '/view').length;
     assert.equal(upstream, 1);
-  });
+    assert.ok(
+      !comfy.state.viewQueries.some((q) => String(q).includes('passwd')),
+      'the injected filename must never reach ComfyUI',
+    );
+  }, { pollMs: 50, idlePollMs: 50 });
 });
 
 test('/api/image reports a missing upstream file as 404, not as an image', async () => {

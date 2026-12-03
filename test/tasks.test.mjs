@@ -22,13 +22,13 @@ import {
   findSamplerId,
   resolvePromptLink,
   normalizeQueueEntries,
-  normalizeJobsResponse,
-  normalizeHistoryResponse,
+  groupIntoRounds,
   extractImages,
   imageAt,
   summarizeTask,
   snapshotQueue,
   MAX_PENDING_ROWS,
+  BATCH_GAP_MS,
 } from '../lib/tasks.js';
 
 // --------------------------------------------------------------- fixtures
@@ -255,117 +255,116 @@ test('a runaway pending queue is capped', () => {
 
 // ------------------------------------------------------------ /api/jobs
 
-function jobSummary(overrides) {
+// ---------------------------------------------------------- round grouping
+
+/**
+ * Rounds are inferred from submission time. Live data separates them by three
+ * orders of magnitude: prompts submitted together land 300-500 ms apart, while
+ * separate batches are minutes apart.
+ */
+function roundRow(id, createdAt, startedAt) {
   return {
-    id: 'job-1',
+    id,
+    state: 'finished',
     status: 'completed',
-    priority: 10,
-    create_time: 1_700_000_000_000,
-    execution_start_time: 1_700_000_001_000,
-    execution_end_time: 1_700_000_062_000,
-    outputs_count: 2,
-    previewable_outputs_count: 1,
-    ...overrides,
+    createdAt,
+    startedAt,
+    finishedAt: startedAt === null ? null : startedAt + 1000,
+    durationMs: 1000,
+    imageCount: 1,
+    prompt: null,
   };
 }
 
-test('/api/jobs rows carry timing and image counts', () => {
-  const rows = normalizeJobsResponse({ jobs: [jobSummary({})], pagination: {} });
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].id, 'job-1');
-  assert.equal(rows[0].state, 'finished');
-  assert.equal(rows[0].durationMs, 61_000);
-  assert.equal(rows[0].imageCount, 1);
-  assert.equal(rows[0].finishedAt, 1_700_000_062_000);
-  // The summary never carries the graph; that is the whole point of using it.
-  assert.equal(rows[0].prompt, null);
+test('a batch submitted together becomes one round', () => {
+  // Three prompts submitted within a second, then two more twenty minutes
+  // later: the user calls that "two rounds".
+  const rows = groupIntoRounds([
+    roundRow('a1', 1000, 5000),
+    roundRow('a2', 1300, 6000),
+    roundRow('a3', 1600, 7000),
+    roundRow('b1', 1000 + 1_200_000, 1_210_000),
+    roundRow('b2', 1300 + 1_200_000, 1_220_000),
+  ]);
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(byId.a1.roundIndex, 1);
+  assert.equal(byId.a2.roundIndex, 1);
+  assert.equal(byId.a3.roundIndex, 1);
+  assert.equal(byId.b1.roundIndex, 2);
+  assert.equal(byId.b2.roundIndex, 2);
 });
 
-test('/api/jobs statuses map onto the four panel states', () => {
-  const rows = normalizeJobsResponse({
-    jobs: [
-      jobSummary({ id: 'a', status: 'completed' }),
-      jobSummary({ id: 'b', status: 'failed' }),
-      jobSummary({ id: 'c', status: 'cancelled' }),
-      jobSummary({ id: 'd', status: 'in_progress' }),
-      jobSummary({ id: 'e', status: 'pending' }),
-      jobSummary({ id: 'f', status: 'something-new' }),
-    ],
-  });
-  const byId = Object.fromEntries(rows.map((row) => [row.id, row.state]));
-  assert.equal(byId.a, 'finished');
-  assert.equal(byId.b, 'failed');
-  assert.equal(byId.c, 'cancelled');
-  assert.equal(byId.d, 'running');
-  assert.equal(byId.e, 'pending');
-  // An unknown future status must not break the row.
-  assert.equal(byId.f, 'finished');
+test('positions within a round follow execution order', () => {
+  // Submission order and execution order are the same for a batch, but the
+  // number must reflect the run: "#2.1 ran before #2.2".
+  const rows = groupIntoRounds([
+    roundRow('x', 1000, 9000),
+    roundRow('y', 1300, 5000),
+    roundRow('z', 1600, 7000),
+  ]);
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(byId.y.roundPos, 1, 'y ran first, so it is position 1');
+  assert.equal(byId.z.roundPos, 2);
+  assert.equal(byId.x.roundPos, 3);
+  assert.equal(byId.y.runIndex, 1, 'runIndex is the flat counter within the round');
 });
 
-test('/api/jobs rows without timing still render', () => {
-  const rows = normalizeJobsResponse({
-    jobs: [jobSummary({ execution_start_time: undefined, execution_end_time: undefined })],
-  });
-  assert.equal(rows[0].durationMs, null);
-  assert.equal(rows[0].finishedAt, null);
+test('a gap just under the threshold stays in the same round', () => {
+  const gap = BATCH_GAP_MS - 1000;
+  const rows = groupIntoRounds([
+    roundRow('a', 1000, 5000),
+    roundRow('b', 1000 + gap, 200000),
+  ]);
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(byId.a.roundIndex, 1);
+  assert.equal(byId.b.roundIndex, 1);
 });
 
-test('/api/jobs garbage yields no rows instead of throwing', () => {
-  for (const value of [null, undefined, {}, { jobs: null }, { jobs: [null, 42, {}, { id: '' }] }]) {
-    assert.deepEqual(normalizeJobsResponse(value), []);
-  }
+test('a gap just over the threshold starts a new round', () => {
+  const gap = BATCH_GAP_MS + 1000;
+  const rows = groupIntoRounds([
+    roundRow('a', 1000, 5000),
+    roundRow('b', 1000 + gap, 200000),
+  ]);
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(byId.a.roundIndex, 1);
+  assert.equal(byId.b.roundIndex, 2);
 });
 
-// -------------------------------------------------------------- /history
-
-function historyEntry(prompt, { started = 1_700_000_001_000, ended = 1_700_000_062_000, error = false } = {}) {
-  const messages = [['execution_start', { prompt_id: 'job-1', timestamp: started }]];
-  messages.push([error ? 'execution_error' : 'execution_success', { prompt_id: 'job-1', timestamp: ended }]);
-  return {
-    prompt: [10, 'job-1', prompt, { create_time: 1_700_000_000_000 }, []],
-    outputs: HISTORY_OUTPUTS,
-    status: { status_str: error ? 'error' : 'success', completed: !error, messages },
-  };
-}
-
-test('/history rows match the /api/jobs row shape', () => {
-  // The Host falls back to /history when /api/jobs is unavailable. If the two
-  // produced different fields the dialog would render differently depending on
-  // which path ran, which is exactly the kind of bug that only shows up on
-  // someone else's ComfyUI version.
-  const fromJobs = normalizeJobsResponse({ jobs: [jobSummary({ previewable_outputs_count: 1 })] })[0];
-  const fromHistory = normalizeHistoryResponse({ 'job-1': historyEntry(makePrompt()) })[0];
-  assert.deepEqual(Object.keys(fromJobs).sort(), Object.keys(fromHistory).sort());
-  assert.equal(fromHistory.id, 'job-1');
-  assert.equal(fromHistory.state, 'finished');
-  assert.equal(fromHistory.durationMs, 61_000);
-  assert.equal(fromHistory.imageCount, 2);
-  // Unlike the summary, history carries the graph — used to skip a detail fetch.
-  assert.equal(fromHistory.prompt['3'].class_type, 'KSampler');
+test('a row without any timestamp gets its own round', () => {
+  // Without a time there is no evidence it belongs with its neighbours, so it
+  // must not be folded into a batch. It also must not SPLIT one: sorting it last
+  // keeps `a` and `b`, which are 300 ms apart, in the same round rather than
+  // making the second half look like a separate batch.
+  const rows = groupIntoRounds([
+    roundRow('a', 1000, 5000),
+    roundRow('orphan', null, null),
+    roundRow('b', 1300, 6000),
+  ]);
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(byId.a.roundIndex, 1, 'the real batch stays round 1');
+  assert.equal(byId.b.roundIndex, 1, 'and is not split by the untimed row');
+  assert.equal(byId.orphan.roundIndex, 2, 'the untimed row gets its own round');
 });
 
-test('/history marks interrupted jobs as cancelled', () => {
-  const entry = historyEntry(makePrompt());
-  entry.status.messages = [
-    ['execution_start', { timestamp: 1_700_000_001_000 }],
-    ['execution_interrupted', { timestamp: 1_700_000_002_000 }],
+test('an empty list yields an empty list', () => {
+  assert.deepEqual(groupIntoRounds([]), []);
+  assert.deepEqual(groupIntoRounds(null), []);
+});
+
+test('round numbering is stable regardless of input order', () => {
+  const base = [
+    roundRow('a1', 1000, 5000),
+    roundRow('a2', 1300, 6000),
+    roundRow('b1', 1_200_000, 1_210_000),
   ];
-  const row = normalizeHistoryResponse({ 'job-1': entry })[0];
-  assert.equal(row.state, 'cancelled');
+  const forward = groupIntoRounds(base.map((r) => ({ ...r })));
+  const backward = groupIntoRounds(base.slice().reverse().map((r) => ({ ...r })));
+  const pick = (rows) => Object.fromEntries(rows.map((r) => [r.id, r.roundIndex]));
+  assert.deepEqual(pick(forward), pick(backward));
 });
 
-test('/history without a prompt tuple key still yields the id', () => {
-  const row = normalizeHistoryResponse({ 'lonely-id': { outputs: {}, status: {} } })[0];
-  assert.equal(row.id, 'lonely-id');
-  assert.equal(row.durationMs, null);
-});
-
-test('/history garbage yields no rows', () => {
-  for (const value of [null, undefined, 'x', {}, { a: null }]) {
-    assert.deepEqual(normalizeHistoryResponse(value), []);
-  }
-});
-
+// -------------------------------------------------------------- image grid
 // ---------------------------------------------------------------- images
 
 test('saved outputs sort ahead of temp previews, numbers sort numerically', () => {
