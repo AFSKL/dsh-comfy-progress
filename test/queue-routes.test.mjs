@@ -49,6 +49,8 @@ async function startFakeComfy() {
     hits: [],
     /** Query strings the fake /view was asked for, for the injection test. */
     viewQueries: [],
+    /** Set true to make every request behave as if ComfyUI were shut down. */
+    dead: false,
     running: [
       [10, 'run-1', makePrompt('running prompt', 'running negative'), { create_time: 1_700_000_000_000 }, []],
     ],
@@ -87,6 +89,15 @@ async function startFakeComfy() {
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     state.hits.push(url.pathname);
+
+    // Simulates ComfyUI being shut down mid-test: every request fails the way a
+    // dead server does, without tearing down the listener (so the plugin's own
+    // routes stay reachable).
+    if (state.dead) {
+      req.destroy();
+      res.destroy();
+      return;
+    }
 
     const json = (value, status = 200) => {
       const body = JSON.stringify(value);
@@ -719,3 +730,67 @@ test('the snapshot carries the queue without prompt text', async () => {
   });
 });
 
+
+// ------------------------------------------------------ image cache
+//
+// Reported: after ComfyUI is stopped, the finished panel shows no pictures.
+// Every thumbnail went through a live `/view` request, so the proxy failed as
+// soon as the server was gone. Finished images are now pulled into memory when
+// the job completes, and the route answers from there.
+
+test('a finished image is served from cache after ComfyUI goes away', async () => {
+  const comfy = await startFakeComfy();
+  const plugin = await boot(comfy.baseUrl, { historyCount: 5, pollMs: 50, idlePollMs: 50 });
+  try {
+    await settle();
+    await finishTask(comfy, 'p-1');
+    // Give the prefetch (fired on completion) a moment to land.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const route = plugin.routes.get('exact:/comfy-progress/api/image');
+    const online = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
+    assert.equal(online.status, 200, 'the image is available while ComfyUI runs');
+
+    // ComfyUI disappears. Any further /view request would now fail.
+    comfy.state.dead = true;
+
+    const offline = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
+    assert.equal(offline.status, 200, 'the cached bytes still answer with ComfyUI gone');
+    assert.deepEqual(Buffer.from(offline.body), PNG_BYTES, 'and they are the same bytes');
+  } finally {
+    plugin.dispose();
+    await comfy.close();
+    rmSync(DATA_ROOT, { recursive: true, force: true });
+  }
+});
+
+test('an uncached image reports that ComfyUI is gone', async () => {
+  // The cache only holds what it watched finish. A task known from an earlier
+  // session has no bytes, so the route has to say why rather than emit a broken
+  // image or a raw network error.
+  const comfy = await startFakeComfy();
+  const plugin = await boot(comfy.baseUrl, { historyCount: 5, pollMs: 50, idlePollMs: 50 });
+  try {
+    await settle();
+    await finishTask(comfy, 'p-1');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    // Wipe the cache by reloading the plugin's state: dispose and boot again
+    // against the same fake server, which has no cache to start with.
+    plugin.dispose();
+    const second = await boot(comfy.baseUrl, { historyCount: 5, pollMs: 50, idlePollMs: 50 });
+    try {
+      comfy.state.dead = true;
+      const route = second.routes.get('exact:/comfy-progress/api/image');
+      const res = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
+      assert.ok(res.status >= 400, 'a missing image is an error, not a 200');
+      const payload = JSON.parse(res.body);
+      assert.equal(payload.ok, false);
+    } finally {
+      second.dispose();
+    }
+  } finally {
+    await comfy.close();
+    rmSync(DATA_ROOT, { recursive: true, force: true });
+  }
+});

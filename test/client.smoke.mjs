@@ -226,6 +226,7 @@ test('the dictionary covers every key the row can ask for', () => {
     'task.state.failed', 'task.state.cancelled',
     'task.duration', 'task.positive', 'task.negative', 'task.images',
     'task.imagesOne', 'task.seed', 'task.seedCopy', 'task.noImages', 'task.noPrompt',
+    'task.imageUnavailable',
     'task.copy', 'task.copied', 'task.copyFail', 'task.close', 'task.loading', 'task.loadFail',
   ];
   for (const key of required) {

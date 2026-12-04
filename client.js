@@ -119,6 +119,7 @@ window.__ModuleLoader__.load({
       'task.images': '成品图 · {n} 张',
       'task.imagesOne': '成品图',
       'task.noImages': '这个任务没有成品图',
+      'task.imageUnavailable': '图片暂不可用',
       'task.noPrompt': '读不到这个任务的提示词',
       'task.copy': '复制',
       'task.copied': '已复制',
@@ -226,6 +227,7 @@ window.__ModuleLoader__.load({
       'task.images': 'Images · {n}',
       'task.imagesOne': 'Image',
       'task.noImages': 'This task produced no images',
+      'task.imageUnavailable': 'Image unavailable',
       'task.noPrompt': 'This task\'s prompt could not be read',
       'task.copy': 'Copy',
       'task.copied': 'Copied',
@@ -512,6 +514,12 @@ window.__ModuleLoader__.load({
       'font-variant-numeric:tabular-nums}' +
       '.cfp-noImages{padding:14px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;' +
       'text-align:center;color:var(--dsw-alias-label-tertiary);font-size:11.5px}' +
+      // A failed image load replaces the picture with a sentence, so the cell
+      // must centre text the same way the empty-state box does.
+      '.cfp-thumb[data-unavailable="true"],.cfp-imgSingle[data-unavailable="true"]{' +
+      'display:flex;align-items:center;justify-content:center;cursor:default;' +
+      'color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:1.5;' +
+      'text-align:center;padding:8px;min-height:72px}' +
       // The seed sits on its own line right under the image, where it reads as
       // part of "what produced this" rather than as one more paragraph of prompt.
       //
@@ -1413,11 +1421,18 @@ window.__ModuleLoader__.load({
                   alt: fill(t('task.images'), { n: i + 1 }),
                   loading: 'lazy',
                   onError: function (event) {
-                    // The file may have been deleted since the job ran; hide the
-                    // cell rather than leaving a broken-image glyph.
+                    // Either the file was deleted, or ComfyUI is no longer
+                    // running and this image was never cached. Hiding the cell
+                    // silently would leave an empty gap with no explanation, so
+                    // it is replaced by a short note.
                     try {
-                      var cell = event.target && event.target.closest ? event.target.closest('.cfp-thumb') : null;
-                      if (cell) cell.style.display = 'none';
+                      var img = event.target;
+                      var cell = img && img.closest ? img.closest('.cfp-thumb') : null;
+                      if (!cell) return;
+                      cell.style.display = '';
+                      cell.setAttribute('data-unavailable', 'true');
+                      while (cell.firstChild) cell.removeChild(cell.firstChild);
+                      cell.appendChild(document.createTextNode(t('task.imageUnavailable')));
                     } catch (error) { /* ignore */ }
                   },
                 }),
@@ -1442,9 +1457,16 @@ window.__ModuleLoader__.load({
                   src: API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=0',
                   alt: t('task.images').replace('{n}', '1'),
                   onError: function (event) {
+                    // Same reason as the grid cells: a missing image is worth
+                    // naming, not hiding.
                     try {
-                      var cell = event.target && event.target.closest ? event.target.closest('.cfp-imgSingle') : null;
-                      if (cell) cell.style.display = 'none';
+                      var img = event.target;
+                      var cell = img && img.closest ? img.closest('.cfp-imgSingle') : null;
+                      if (!cell) return;
+                      cell.style.display = '';
+                      cell.setAttribute('data-unavailable', 'true');
+                      while (cell.firstChild) cell.removeChild(cell.firstChild);
+                      cell.appendChild(document.createTextNode(t('task.imageUnavailable')));
                     } catch (error) { /* ignore */ }
                   },
                 }))

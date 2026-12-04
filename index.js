@@ -280,6 +280,101 @@ export function apply(ctx, config) {
 
   const TERMINAL_STATES = new Set(['finished', 'failed', 'cancelled']);
 
+  // --------------------------------------------------------- image cache
+  //
+  // Finished images are held in memory so the dialog keeps working after
+  // ComfyUI shuts down. Without this, every thumbnail went through a live
+  // `/view` request and stopping ComfyUI emptied every picture in the panel.
+  //
+  // Deliberately in memory, not on disk: the finished list is already
+  // session-scoped, so images that outlived a restart would be orphaned with no
+  // list pointing at them.
+  //
+  // The budget is a task count rather than a byte limit, because the payload is
+  // a re-encoded webp of unknown size; IMAGE_CACHE_TASKS × a few hundred KB
+  // keeps the whole cache in the low tens of megabytes. Eviction is by insertion
+  // order (Map keeps it), which approximates least-recently-used closely enough
+  // for a cache that is only read when a dialog opens.
+  const IMAGE_CACHE_TASKS = 50;
+  /** promptId -> Map<index, { buffer, contentType }> */
+  const imageCache = new Map();
+  /** promptIds currently being fetched, so concurrent requests share one fetch. */
+  const imagePrefetch = new Map();
+
+  function cacheImage(id, index, entry) {
+    if (!id || !entry) return;
+    let perTask = imageCache.get(id);
+    if (!perTask) {
+      perTask = new Map();
+      imageCache.set(id, perTask);
+    }
+    perTask.set(index, entry);
+    // Re-insert so the LRU order reflects use, not first fetch.
+    imageCache.delete(id);
+    imageCache.set(id, perTask);
+    while (imageCache.size > IMAGE_CACHE_TASKS) {
+      const oldest = imageCache.keys().next();
+      if (oldest.done) break;
+      imageCache.delete(oldest.value);
+    }
+  }
+
+  function readCachedImage(id, index) {
+    const perTask = imageCache.get(id);
+    if (!perTask) return null;
+    const hit = perTask.get(index);
+    if (!hit) return null;
+    // Touch: move the task to the end of the insertion order.
+    imageCache.delete(id);
+    imageCache.set(id, perTask);
+    return hit;
+  }
+
+  /**
+   * Fetch one image from ComfyUI and keep it.
+   *
+   * Concurrent callers for the same task share a single fetch: the dialog
+   * renders its thumbnails at once, and without this every grid cell would open
+   * its own request for a picture that is already on its way.
+   */
+  async function fetchAndCacheImage(id, index, entry) {
+    const images = extractImages(entry && entry.outputs);
+    const image = imageAt(images, index);
+    if (!image) return null;
+
+    const query = new URLSearchParams({ filename: image.filename, type: image.type });
+    if (image.subfolder) query.set('subfolder', image.subfolder);
+    // Re-encode to webp (no resize) so a 4K PNG is not carried at full weight.
+    query.set('preview', 'webp;90');
+
+    const { buffer, contentType } = await getImage(
+      `${cfg.baseUrl}/view?${query.toString()}`,
+      Math.max(cfg.requestTimeoutMs, 5000),
+    );
+    const cached = { buffer, contentType };
+    cacheImage(id, index, cached);
+    return cached;
+  }
+
+  /** Every image of a finished task, fetched once so the dialog can open offline. */
+  async function prefetchTaskImages(id, entry) {
+    if (!id || imagePrefetch.has(id)) return;
+    if (imageCache.has(id)) return;
+    imagePrefetch.set(id, true);
+    try {
+      const images = extractImages(entry && entry.outputs);
+      for (let i = 0; i < images.length; i += 1) {
+        try {
+          await fetchAndCacheImage(id, i, entry);
+        } catch {
+          // One missing file must not abort the rest of the grid.
+        }
+      }
+    } finally {
+      imagePrefetch.delete(id);
+    }
+  }
+
   function cacheTask(id, entry) {
     if (!id) return;
     taskCache.delete(id);
@@ -447,13 +542,20 @@ export function apply(ctx, config) {
         // does not need another request.
         if (job) {
           const graph = job.workflow && job.workflow.prompt;
-          cacheTask(id, {
+          const entry = {
             prompt: graph && typeof graph === 'object' ? graph : row.prompt,
             outputs: job.outputs && typeof job.outputs === 'object' ? job.outputs : null,
             state,
             task: row,
             cachedAt: Date.now(),
-          });
+          };
+          cacheTask(id, entry);
+          // Pull the images down now, while ComfyUI is certainly still up. Not
+          // awaited: a slow image must not hold up the next poll, and the panel
+          // can already show its thumbnails once this finishes.
+          if (state === 'finished') {
+            prefetchTaskImages(id, entry).catch(() => {});
+          }
         }
       }
 
@@ -971,8 +1073,25 @@ export function apply(ctx, config) {
           fail(400, 'id is required');
           return;
         }
+        const index = Number(params.get('i'));
 
         try {
+          // The cache answers first. That is what keeps the panel usable after
+          // ComfyUI shuts down: a finished task's bytes were pulled down when it
+          // completed, so no upstream request is needed to show them again.
+          const cached = readCachedImage(id, index);
+          if (cached) {
+            res.writeHead(200, {
+              'content-type': cached.contentType,
+              'content-length': String(cached.buffer.length),
+              // The bytes never change once a job has finished, and they are the
+              // whole point of the cache, so let the browser keep them too.
+              'cache-control': 'private, max-age=3600',
+            });
+            res.end(verb === 'HEAD' ? undefined : cached.buffer);
+            return;
+          }
+
           let entry = lookupTask(id);
           // Same rule as /api/task: a stale entry (cached while the job was
           // still running) knows no image filenames, so the outputs have to be
@@ -999,33 +1118,36 @@ export function apply(ctx, config) {
           }
 
           const images = extractImages(entry && entry.outputs);
-          const image = imageAt(images, params.get('i'));
+          const image = imageAt(images, index);
           if (!image) {
             fail(404, 'no such image');
             return;
           }
 
-          const query = new URLSearchParams({ filename: image.filename, type: image.type });
-          if (image.subfolder) query.set('subfolder', image.subfolder);
-          query.set('preview', 'webp;90');
-
-          const { buffer, contentType } = await getImage(
-            `${cfg.baseUrl}/view?${query.toString()}`,
-            // Image decoding is slower than a JSON probe; give it more room.
-            Math.max(cfg.requestTimeoutMs, 5000),
-          );
+          // Not cached: fetch once and keep it, so a second view — and any view
+          // after ComfyUI goes away — is served from memory.
+          const fetched = await fetchAndCacheImage(id, index, entry);
 
           res.writeHead(200, {
-            'content-type': contentType,
-            'content-length': String(buffer.length),
+            'content-type': fetched.contentType,
+            'content-length': String(fetched.buffer.length),
             // A finished job's files never change, so the browser may cache
             // them; a running job's preview may, so use no-store for that.
-            'cache-control': entry.state === 'finished' ? 'private, max-age=600' : 'no-store',
+            'cache-control': entry.state === 'finished' ? 'private, max-age=3600' : 'no-store',
           });
-          res.end(verb === 'HEAD' ? undefined : buffer);
+          res.end(verb === 'HEAD' ? undefined : fetched.buffer);
         } catch (error) {
           const status = error && Number(error.status) === 404 ? 404 : 502;
-          fail(status, String((error && error.message) || error));
+          // A finished task whose image is not cached and cannot be fetched means
+          // ComfyUI is gone. Say so plainly instead of surfacing a raw network
+          // error, because the user cannot do anything about "ECONNREFUSED".
+          const offline = status === 502;
+          fail(
+            status,
+            offline
+              ? 'ComfyUI 未连接，这张图没有缓存'
+              : String((error && error.message) || error),
+          );
         }
       },
     });
@@ -1067,6 +1189,11 @@ export function apply(ctx, config) {
       clearTimeout(timer);
       timer = null;
       taskCache.clear();
+      // Release the image buffers explicitly. They are the largest thing this
+      // plugin holds, and a reload (the unlag button) would otherwise wait for
+      // the GC while a new generation starts filling its own cache.
+      imageCache.clear();
+      imagePrefetch.clear();
       disposeRoute();
       disposeConfigRoute();
       disposeDiagRoute();
