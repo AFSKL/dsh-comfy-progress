@@ -1,0 +1,331 @@
+{
+  "_comment": "Structure of a third-party Flux workflow that assembles its prompts by concatenating PrimitiveStringMultiline nodes. Model names and node titles were replaced; links and prompt text are unchanged. The reader must follow StringConcatenate -> StringTrim -> CLIPTextEncode and join every branch.",
+  "prompt": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "model.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "2": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "lora_name": "model.safetensors",
+        "strength_model": 0.6
+      }
+    },
+    "3": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "2",
+          0
+        ],
+        "lora_name": "model.safetensors",
+        "strength_model": 0.4
+      }
+    },
+    "4": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "3",
+          0
+        ],
+        "lora_name": "model.safetensors",
+        "strength_model": 0.2
+      }
+    },
+    "5": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "4",
+          0
+        ],
+        "lora_name": "model.safetensors",
+        "strength_model": 0.2
+      }
+    },
+    "6": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "5",
+          0
+        ],
+        "lora_name": "model.safetensors",
+        "strength_model": 0.9
+      }
+    },
+    "7": {
+      "class_type": "SkipLayerGuidanceDiTSimple",
+      "inputs": {
+        "model": [
+          "6",
+          0
+        ],
+        "double_layers": "",
+        "single_layers": "22",
+        "start_percent": 0,
+        "end_percent": 0.5
+      }
+    },
+    "8": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "model.safetensors",
+        "type": "moss_image",
+        "device": "default"
+      }
+    },
+    "9": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "model.safetensors"
+      }
+    },
+    "10": {
+      "class_type": "PrimitiveStringMultiline",
+      "inputs": {
+        "value": "ultra-detailed, amazing quality, very aesthetic, absurdre, sunlight,\nshadow, colorful, detailed light, light leaks, masterpiece, best quality, amazing quality, highres, blurry, dappled light, soft focus foreground,"
+      }
+    },
+    "11": {
+      "class_type": "PrimitiveStringMultiline",
+      "inputs": {
+        "value": "@softglow_anime, @painterly cine"
+      }
+    },
+    "12": {
+      "class_type": "PrimitiveStringMultiline",
+      "inputs": {
+        "value": "a graceful young woman with long straight golden blonde hair reaching her waist, blunt bangs across her forehead, two slim locks of hair falling to her collarbone on either side, clear blue eyes, calm composed expression, a white lace maid headdress with frilled border on her head, wearing a blue dress, a white apron over it, a white frilled lace collar around her neck, a blue ribbon bow tied at her chest, a pale blue glowing halo ring floating behind her head, standing in a vast marble hall with tall arched windows, holding a silver serving tray with a porcelain teapot and cup at waist height with both hands, body angled slightly toward the camera, looking at the viewer with a quiet polite smile, warm morning sunlight streaming through the windows in long slanted beams, polished floor reflecting the light, tall white columns and a distant staircase behind her, soft dust motes floating in the sunbeams, elegant and serene atmosphere"
+      }
+    },
+    "13": {
+      "class_type": "StringConcatenate",
+      "inputs": {
+        "string_a": [
+          "10",
+          0
+        ],
+        "string_b": [
+          "11",
+          0
+        ],
+        "delimiter": "\n\n"
+      }
+    },
+    "14": {
+      "class_type": "StringConcatenate",
+      "inputs": {
+        "string_a": [
+          "13",
+          0
+        ],
+        "string_b": [
+          "12",
+          0
+        ],
+        "delimiter": "\n\n"
+      }
+    },
+    "15": {
+      "class_type": "PrimitiveStringMultiline",
+      "inputs": {
+        "value": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact，a blurry face，bad hands, missing fingers, extra fingers, fused fingers, poorly drawn hands, mutated hands:1.3"
+      }
+    },
+    "16": {
+      "class_type": "PrimitiveStringMultiline",
+      "inputs": {
+        "value": ""
+      }
+    },
+    "17": {
+      "class_type": "StringConcatenate",
+      "inputs": {
+        "string_a": [
+          "15",
+          0
+        ],
+        "string_b": [
+          "16",
+          0
+        ],
+        "delimiter": "\n\n"
+      }
+    },
+    "18": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 768,
+        "height": 1344,
+        "batch_size": 1
+      }
+    },
+    "19": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "7",
+          0
+        ],
+        "positive": [
+          "46",
+          0
+        ],
+        "negative": [
+          "47",
+          0
+        ],
+        "latent_image": [
+          "43",
+          0
+        ],
+        "seed": 20261203,
+        "steps": 25,
+        "cfg": 2.5,
+        "sampler_name": "er_sde",
+        "scheduler": "simple",
+        "denoise": 1
+      }
+    },
+    "20": {
+      "class_type": "ImageScaleBy",
+      "inputs": {
+        "image": [
+          "22",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "scale_by": 1.5
+      }
+    },
+    "21": {
+      "class_type": "ImageSharpen",
+      "inputs": {
+        "image": [
+          "20",
+          0
+        ],
+        "sharpen_radius": 1,
+        "sigma": 1,
+        "alpha": 0.06
+      }
+    },
+    "22": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "19",
+          0
+        ],
+        "vae": [
+          "9",
+          0
+        ]
+      }
+    },
+    "23": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "50",
+          0
+        ],
+        "filename_prefix": "model.safetensors"
+      }
+    },
+    "43": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 1920,
+        "height": 1088,
+        "batch_size": 1
+      }
+    },
+    "44": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 1536,
+        "height": 640,
+        "batch_size": 1
+      }
+    },
+    "45": {
+      "class_type": "EmptyFlux2LatentImage",
+      "inputs": {
+        "width": 1152,
+        "height": 864,
+        "batch_size": 1
+      }
+    },
+    "46": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "8",
+          0
+        ],
+        "text": [
+          "48",
+          0
+        ]
+      }
+    },
+    "47": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "8",
+          0
+        ],
+        "text": [
+          "49",
+          0
+        ]
+      }
+    },
+    "48": {
+      "class_type": "StringTrim",
+      "inputs": {
+        "string": [
+          "14",
+          0
+        ],
+        "mode": "Both"
+      }
+    },
+    "49": {
+      "class_type": "StringTrim",
+      "inputs": {
+        "string": [
+          "17",
+          0
+        ],
+        "mode": "Both"
+      }
+    },
+    "50": {
+      "class_type": "ComfySwitchNode",
+      "inputs": {
+        "switch": false,
+        "on_false": [
+          "22",
+          0
+        ],
+        "on_true": [
+          "21",
+          0
+        ]
+      }
+    }
+  }
+}

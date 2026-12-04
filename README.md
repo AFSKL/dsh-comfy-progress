@@ -452,10 +452,38 @@ ComfyUI 没有统一的种子字段名，核心节点就有两种写法：
 ComfyUI 没有统一的「提示词」字段，每个编码节点自己起名。插件的做法：
 
 1. 找采样节点：必须有 `positive` 输入（只按名字匹配 `/Sampler/` 会误中 `KSamplerSelect` 这种不编码的节点）
-2. 从采样器的 `positive` / `negative` 链接出发，向上游广度优先查找最多 6 跳，找第一个带文本的节点
-3. 依次识别这些输入名：`text`（`CLIPTextEncode`）、`prompt`（`TextEncodeQwenImageEdit`）、`text_g`（`CLIPTextEncodeSDXL`）、`t5xxl` / `clip_l`（`CLIPTextEncodeFlux`）
+2. 从采样器的 `positive` / `negative` 链接出发，**递归求值**这条链
+3. 依次识别这些输入名：`text`（`CLIPTextEncode`）、`prompt`（`TextEncodeQwenImageEdit`）、`text_g`（`CLIPTextEncodeSDXL`）、`t5xxl` / `clip_l`（`CLIPTextEncodeFlux`）、`value`（`PrimitiveStringMultiline`）
 
 用「有没有 `positive` 输入」这个实际证据来判定采样器，是因为图里什么节点都可能出现，名字靠不住。
+
+#### 为什么要「递归求值」而不是「找第一个有文本的节点」
+
+别人的工作流经常把提示词拆成几段方便编辑，再用字符串节点拼回去。实际遇到的一个 Flux 工作流长这样：
+
+```
+KSampler.positive → CLIPTextEncode.text → StringTrim → StringConcatenate
+                                                       ├── StringConcatenate
+                                                       │   ├── PrimitiveStringMultiline  (质量标签)
+                                                       │   └── PrimitiveStringMultiline  (画师串)
+                                                       └── PrimitiveStringMultiline      (场景描述)
+```
+
+链路上**没有任何一个节点持有完整提示词**——中间的 `StringTrim` / `StringConcatenate` 只有链接。早期版本用「广度优先找第一个带文本的节点」，结果只捞到最后那段场景描述（945 字），把质量标签和画师串整个丢了。
+
+现在按节点类型分三种处理：
+
+| 类型 | 例子 | 处理 |
+|---|---|---|
+| **拼接** | `StringConcatenate` | 所有分支递归求值，用节点自己的 `delimiter` 连接 |
+| **透传** | `StringTrim` / `StringReplace` | 跟随上游；`StringTrim` 额外做一次 trim |
+| **编码** | `CLIPTextEncode` | 自身的字面文本优先，否则跟随它的 `text` 输入（不跟 `clip`，那是模型） |
+
+空分支会被跳过，不会留下多余的分隔符——上面那个工作流的负向就是「真实内容 + 空串」拼起来的。
+
+**读不到就明说。** 如果整条链都解析不出文本，详情页显示「读不到这个任务的提示词」，而不是猜一个可能错误的字符串。不准确的信息比没有信息更坑。
+
+这个工作流的脱敏结构保存在 `test/fixtures/string-chain-graph.json`，作为回归测试的数据——它代表的是一整类「字符串拼装型工作流」。
 
 ### 隐私
 

@@ -561,3 +561,89 @@ test('summarizeTask exposes the seed for the dialog', () => {
   assert.equal(summary.seed, 12345);
   assert.equal(summary.seedNode, '3');
 });
+
+// ------------------------------------------------ real-world string chains
+//
+// The reader used to assume the prompt sits directly on the encoder. A
+// third-party Flux workflow broke that: its prompt is assembled from three
+// PrimitiveStringMultiline nodes through StringConcatenate and StringTrim, and
+// the reader came back with only the last fragment.
+//
+// The fixture is that workflow with model names and node titles neutralised; the
+// links and the prompt text are untouched.
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CHAIN_GRAPH = JSON.parse(
+  readFileSync(join(HERE, 'fixtures', 'string-chain-graph.json'), 'utf8'),
+).prompt;
+
+test('a prompt built by string concatenation is read in full', () => {
+  const result = extractPrompts(CHAIN_GRAPH);
+  assert.equal(result.source, 'sampler');
+  assert.ok(result.positive, 'the positive prompt is found');
+
+  // All three editable blocks must be present, not just the last one.
+  assert.match(result.positive, /ultra-detailed/, 'the quality block is included');
+  assert.match(result.positive, /@softglow_anime/, 'the artist block is included');
+  assert.match(result.positive, /a graceful young woman/, 'the scene block is included');
+
+  // And in the order the graph joins them.
+  assert.ok(
+    result.positive.indexOf('ultra-detailed') < result.positive.indexOf('@softglow_anime'),
+    'quality comes before the artist tags',
+  );
+  assert.ok(
+    result.positive.indexOf('@softglow_anime') < result.positive.indexOf('a graceful young woman'),
+    'artist tags come before the scene',
+  );
+});
+
+test('the negative chain resolves through its own concatenation', () => {
+  const result = extractPrompts(CHAIN_GRAPH);
+  assert.equal(result.negativeMissing, false);
+  assert.match(result.negative, /nsfw/, 'the fixed negative block is included');
+  assert.match(result.negative, /mutated hands/, 'and the trailing detail');
+});
+
+test('an empty concatenation branch leaves no stray delimiter', () => {
+  // The negative side joins a real block with an intentionally blank one. The
+  // blank piece must not produce a leading or doubled delimiter.
+  const result = extractPrompts(CHAIN_GRAPH);
+  assert.ok(!/^\s*\n/.test(result.negative), 'no leading blank line');
+  assert.ok(!/\n\s*\n\s*\n/.test(result.negative), 'no doubled blank lines');
+});
+
+test('the reader reports the encoder, not a fragment node', () => {
+  // Reporting the node the text actually came from makes a wrong reading
+  // diagnosable; pointing at a PrimitiveStringMultiline would have said "this is
+  // the prompt" about one third of it.
+  const result = extractPrompts(CHAIN_GRAPH);
+  assert.equal(result.positiveNode, '46', 'the positive CLIPTextEncode');
+  assert.equal(result.negativeNode, '47', 'the negative CLIPTextEncode');
+});
+
+test('a bare PrimitiveStringMultiline is readable on its own', () => {
+  // `value` is the key these nodes use, and it was missing from the text keys.
+  const graph = {
+    '3': { class_type: 'KSampler', inputs: { positive: ['6', 0], negative: ['7', 0] } },
+    '6': { class_type: 'PrimitiveStringMultiline', inputs: { value: 'a plain string prompt' } },
+    '7': { class_type: 'PrimitiveStringMultiline', inputs: { value: 'a plain negative' } },
+  };
+  const result = extractPrompts(graph);
+  assert.equal(result.positive, 'a plain string prompt');
+  assert.equal(result.negative, 'a plain negative');
+});
+
+test('a chain cycle terminates instead of hanging', () => {
+  const graph = {
+    '3': { class_type: 'KSampler', inputs: { positive: ['6', 0] } },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: ['7', 0] } },
+    '7': { class_type: 'StringTrim', inputs: { string: ['6', 0] } },
+  };
+  const result = extractPrompts(graph);
+  assert.equal(result.source, 'none', 'a cycle yields no prompt rather than looping');
+});
