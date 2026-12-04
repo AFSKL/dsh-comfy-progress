@@ -792,3 +792,69 @@ test('a new batch starts from zero after the previous one ended', () => {
     `the new batch must start near zero, got ${fresh.overallPercent}`,
   );
 });
+
+test('five images run back to back: total tracks the finished count', () => {
+  // The reported bug. ComfyUI executes queued prompts with no gap, so the
+  // running list goes straight from one id to the next and never passes through
+  // empty. Completion was only detected when `running` became null, which on a
+  // real queue never happens — so `batchDone` stayed 0 and "total" measured the
+  // current job only: after the second of five images it read 21% instead of 40%.
+  //
+  // The reliable signal is the prompt id CHANGING. Each job here starts at 0%
+  // of its own stages, so the published total at that instant is exactly
+  // (finished jobs) / 5.
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+  const ids = ['A', 'B', 'C', 'D', 'E'];
+  const atStart = [];
+
+  for (let i = 0; i < ids.length; i += 1) {
+    const queueDepth = ids.length - i - 1;
+    // The job starts; the previous one handed over without an idle poll.
+    const snap = t.update({
+      now: i * 100000,
+      running: { promptId: ids[i], prompt: g },
+      queueDepth,
+      bridge: { prompt_id: ids[i], nodes: { 8: { state: 'running', value: 0, max: 50 } } },
+    });
+    atStart.push(snap.overallPercent);
+  }
+
+  // At the moment each job starts, N-1 of the five are done.
+  assert.equal(Math.round(atStart[0]), 0, 'first job: nothing finished yet');
+  assert.equal(Math.round(atStart[1]), 20, 'second job: 1 of 5 done');
+  assert.equal(Math.round(atStart[2]), 40, 'third job: 2 of 5 done');
+  assert.equal(Math.round(atStart[3]), 60, 'fourth job: 3 of 5 done');
+  assert.equal(Math.round(atStart[4]), 80, 'fifth job: 4 of 5 done');
+});
+
+test('a handover advances the count even though the queue never empties', () => {
+  // Directly states the invariant the bug violated: changing the running prompt
+  // is a completion, and the finished count must move.
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+
+  t.update({ now: 0, running: { promptId: 'A', prompt: g }, queueDepth: 1,
+    bridge: { prompt_id: 'A', nodes: { 8: { state: 'running', value: 50, max: 50 } } } });
+  assert.equal(t.batchDone, 0, 'the first job is not finished');
+
+  t.update({ now: 1000, running: { promptId: 'B', prompt: g }, queueDepth: 0,
+    bridge: { prompt_id: 'B', nodes: { 8: { state: 'running', value: 0, max: 50 } } } });
+  assert.equal(t.batchDone, 1, 'switching prompts counted the previous one as done');
+});
+
+test('the last job of a batch reaches 100% without an idle poll', () => {
+  // Same gap, other end: the queue drains with no pause, so the final 100% must
+  // come from the handover or from the idle path — never be skipped.
+  const t = new ComfyProgressTracker({ showFinishedMs: 8000 });
+  const g = graph(50);
+
+  t.update({ now: 0, running: { promptId: 'A', prompt: g }, queueDepth: 1,
+    bridge: { prompt_id: 'A', nodes: { 8: { state: 'running', value: 50, max: 50 } } } });
+  t.update({ now: 1000, running: { promptId: 'B', prompt: g }, queueDepth: 0,
+    bridge: { prompt_id: 'B', nodes: { 8: { state: 'running', value: 50, max: 50 } } } });
+  const done = t.update({ now: 2000, running: null, queueDepth: 0,
+    job: { status: 'completed', execution_start_time: 1000, execution_end_time: 2000 } });
+
+  assert.equal(Math.round(done.overallPercent), 100, 'two of two done');
+});
