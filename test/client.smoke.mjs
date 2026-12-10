@@ -236,6 +236,9 @@ test('the dictionary covers every key the row can ask for', () => {
     // Lightbox: the dialog label, the close tooltip, and the failure sentence.
     'task.lightbox', 'task.lightboxClose', 'task.lightboxFail', 'task.lightboxHint',
     'task.lightboxOpen', 'task.lightboxOpenOne',
+    // Copy-original: label, hover hint, and the three outcomes.
+    'task.copyImage', 'task.copyImageHint', 'task.copyImageBusy',
+    'task.copyImageOk', 'task.copyImageFail', 'task.copyImageNoSupport',
   ];
   for (const key of required) {
     assert.equal(typeof dicts.zh[key], 'string', `zh.${key}`);
@@ -379,7 +382,7 @@ test('clicking an image opens the lightbox instead of a new tab', () => {
   );
 });
 
-test('the lightbox closes on Escape, backdrop and its close control', () => {
+test('the lightbox closes on Escape, the image, backdrop and its close control', () => {
   // Escape is captured so it cannot reach the dialog's own Escape handler in
   // the same keypress, which would close the dialog behind the lightbox.
   // The `true` third argument to addEventListener is the whole point: the
@@ -406,6 +409,34 @@ test('the lightbox closes on Escape, backdrop and its close control', () => {
     'only a press on the backdrop closes the lightbox',
   );
 
+  // The close control must clear the desktop shell's own title bar: the window
+  // controls (minimise / maximise / close) are drawn OVER the page in its
+  // top-right corner, and a button at `top:16px` was almost entirely hidden
+  // behind them. `TOP_SAFE_INSET` is 44 for the same reason elsewhere in this
+  // file; the lightbox needs more because it also has to clear its own padding.
+  const closeTop = /\.cfp-lightboxClose\{[^}]*top:(\d+)px/.exec(SRC);
+  assert.ok(closeTop, '.cfp-lightboxClose declares an explicit top');
+  assert.ok(
+    Number(closeTop[1]) >= 44,
+    `the close button (top:${closeTop && closeTop[1]}px) must clear the title bar band (44px)`,
+  );
+  // And the picture itself starts below that band, so the button never covers
+  // the image it belongs to.
+  const pad = /\.cfp-lightbox\{[^}]*padding:(\d+)px 24px/.exec(SRC);
+  assert.ok(pad, 'the lightbox declares an asymmetric top padding');
+  assert.ok(
+    Number(pad[1]) >= 44,
+    `the picture must start below the title bar band, got padding-top ${pad && pad[1]}px`,
+  );
+  assert.ok(Number(pad[1]) > Number(closeTop[1]), 'the close button sits above the picture, not on it');
+
+  // Clicking the picture closes it. Explicitly requested: the image fills the
+  // screen, so it is what a user aims at.
+  assert.ok(
+    /className: 'cfp-lightboxImg'[\s\S]{0,900}?onClick: function \(\) \{ onClose\(\); \}/.test(SRC),
+    'clicking the image closes the lightbox',
+  );
+
   // The close control exists and is labelled.
   assert.ok(/className: 'cfp-lightboxClose'/.test(SRC), 'the lightbox has a close control');
   assert.ok(/'aria-label': t\('task\.lightboxClose'\)/.test(SRC), 'the close control is labelled');
@@ -414,5 +445,77 @@ test('the lightbox closes on Escape, backdrop and its close control', () => {
   assert.ok(
     /className: 'cfp-lightbox'[\s\S]{0,600}?'aria-modal': 'true'/.test(SRC),
     'the lightbox is announced as a modal dialog',
+  );
+});
+
+/**
+ * "Copy the original image".
+ *
+ * The whole feature turns on one fact that is easy to get wrong: Chromium's
+ * clipboard accepts `image/png` and nothing else, while this plugin's proxy
+ * serves webp (that is what stops a 4K PNG being carried at full weight for a
+ * thumbnail). Handing the fetched blob straight to `ClipboardItem` would be
+ * rejected at runtime, on every single press, and no unit test would notice
+ * unless it checks for the re-encode.
+ */
+test('copying an image re-encodes webp to png for the clipboard', () => {
+  // The clipboard item is built with a png key.
+  assert.ok(
+    /new ClipboardItem\(\{ 'image\/png': canvasBlob \}\)/.test(SRC),
+    'the clipboard item declares image/png',
+  );
+
+  // A non-png blob goes through a canvas before it reaches the clipboard.
+  assert.ok(
+    /if \(blob && blob\.type === 'image\/png'\) return writeAsPng\(blob\)/.test(SRC),
+    'a png short-circuits without a re-encode',
+  );
+  assert.ok(/canvas\.toBlob\(function \(png\)/.test(SRC), 'the picture is repainted to png');
+  assert.ok(/'image\/png'\)/.test(SRC), 'canvas.toBlob is asked for png');
+
+  // A transparent picture pasted into a dark app is unreadable, so the canvas
+  // is primed with white rather than left transparent.
+  assert.ok(
+    /ctx\.fillStyle = '#ffffff';[\s\S]{0,80}?ctx\.fillRect\(0, 0, canvas\.width, canvas\.height\)/.test(SRC),
+    'the canvas is filled white so transparency does not paste as black',
+  );
+
+  // Clipboard support is probed, not assumed: both halves can be missing.
+  assert.ok(/typeof navigator\.clipboard\.write !== 'function'/.test(SRC), 'clipboard.write is checked');
+  assert.ok(/typeof ClipboardItem === 'undefined'/.test(SRC), 'ClipboardItem is checked');
+
+  // The bytes come from the plugin's own proxy, so fetch is same-origin and no
+  // canvas-tainting or CORS round-trip is involved.
+  assert.ok(
+    /fetch\(API_IMAGE \+ '\?id=' \+ encodeURIComponent\(taskId\) \+ '&i=' \+ index/.test(SRC),
+    'the copy path fetches through the plugin proxy',
+  );
+});
+
+test('each image gets its own copy button and its own state', () => {
+  // One control per picture, labelled and disabled while it works.
+  assert.ok(/className: 'cfp-imgCopy'/.test(SRC), 'the copy control exists');
+  assert.ok(/disabled: !!\(entry && entry\.state === 'busy'\)/.test(SRC), 'the control disables while copying');
+
+  // State is keyed by index, not held once for the whole dialog: three
+  // pictures means three independent buttons.
+  assert.ok(/next\[index\] = \{ state: state, label: label \}/.test(SRC), 'copy state is per image index');
+
+  // The button sits under the picture, beside it in the cell. The window is
+  // wide because the cell wraps a button, its <img>, the error handler and the
+  // comments explaining them before the control is appended.
+  assert.ok(
+    /className: 'cfp-cell'[\s\S]{0,3200}?copyControl\(i\)/.test(SRC),
+    'the grid places a copy control in each cell',
+  );
+  assert.ok(
+    /className: 'cfp-cell'[\s\S]{0,3200}?copyControl\(0\)/.test(SRC),
+    'the single-image layout places a copy control too',
+  );
+
+  // Pressing it must not also open the lightbox behind it.
+  assert.ok(
+    /onClick: function \(event\) \{\s*event\.stopPropagation\(\);\s*onCopyImage\(index\);/.test(SRC),
+    'the copy control stops the press from reaching the image',
   );
 });

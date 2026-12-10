@@ -132,7 +132,13 @@ window.__ModuleLoader__.load({
       'task.lightboxOpenOne': '查看原图',
       'task.lightboxClose': '关闭图片预览',
       'task.lightboxFail': '这张图打不开了',
-      'task.lightboxHint': 'Esc 或点空白处关闭',
+      'task.lightboxHint': 'Esc、点图片或点空白处都能关闭',
+      'task.copyImage': '复制原图',
+      'task.copyImageHint': '复制到剪贴板，可直接粘贴到聊天或文档',
+      'task.copyImageBusy': '复制中…',
+      'task.copyImageOk': '已复制到剪贴板',
+      'task.copyImageFail': '复制失败',
+      'task.copyImageNoSupport': '这个界面不支持复制图片',
     };
 
     var EN = {
@@ -246,7 +252,13 @@ window.__ModuleLoader__.load({
       'task.lightboxOpenOne': 'View the original',
       'task.lightboxClose': 'Close image preview',
       'task.lightboxFail': 'This image could not be opened',
-      'task.lightboxHint': 'Press Escape or click the backdrop to close',
+      'task.lightboxHint': 'Press Escape, click the image, or click the backdrop',
+      'task.copyImage': 'Copy image',
+      'task.copyImageHint': 'Copy to the clipboard, ready to paste into a chat or a document',
+      'task.copyImageBusy': 'Copying…',
+      'task.copyImageOk': 'Copied to the clipboard',
+      'task.copyImageFail': 'Copy failed',
+      'task.copyImageNoSupport': 'This surface cannot copy images',
     };
 
     function fill(text, values) {
@@ -534,16 +546,24 @@ window.__ModuleLoader__.load({
       // dialog is `width:min(92vw,520px)` with `overflow:hidden`, so a nested
       // lightbox would be clipped to a 520px column and could never show an
       // image larger than the card that already shows it.
+      //
+      // `padding-top` is not symmetric on purpose. The desktop shell draws its
+      // own title bar OVER the top of the page — the same band that
+      // TOP_SAFE_INSET (44px) keeps the dragging chip out of — and the window
+      // controls (minimise / maximise / close) sit in its top-right corner.
+      // A close button at `top:16px` therefore landed underneath them and was
+      // mostly unclickable. 92px puts the picture clear of that band, and the
+      // button at 52px sits just below it, above the picture's top edge.
       '.cfp-lightbox{position:fixed;inset:0;z-index:2147483003;display:flex;' +
       'align-items:center;justify-content:center;background:rgba(0,0,0,.78);' +
-      'pointer-events:auto;padding:24px;box-sizing:border-box}' +
+      'pointer-events:auto;padding:92px 24px 28px;box-sizing:border-box}' +
       '.cfp-lightbox *{box-sizing:border-box}' +
       // `object-fit:contain` + `max-*` is what keeps the whole picture visible
-      // and undistorted at any window size. There is no zoom, matching DSH.
+      // and undistorted at any window size.
       '.cfp-lightboxImg{display:block;max-width:100%;max-height:100%;' +
       'width:auto;height:auto;object-fit:contain;border-radius:6px;' +
       'box-shadow:0 18px 48px rgba(0,0,0,.5);cursor:zoom-out}' +
-      '.cfp-lightboxClose{position:absolute;top:16px;right:16px;width:32px;height:32px;' +
+      '.cfp-lightboxClose{position:absolute;top:52px;right:20px;width:32px;height:32px;' +
       'display:inline-flex;align-items:center;justify-content:center;padding:0;' +
       'border:0;border-radius:8px;background:rgba(255,255,255,.14);color:#fff;' +
       'font-family:inherit;font-size:17px;line-height:1;cursor:pointer;' +
@@ -585,6 +605,29 @@ window.__ModuleLoader__.load({
       'background:transparent;color:var(--dsw-alias-label-tertiary);font-family:inherit;' +
       'font-size:10.5px;padding:2px 7px;cursor:pointer;flex:0 0 auto}' +
       '.cfp-seedCopy:hover{color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +
+      // --- copy the image ------------------------------------------------
+      // A button under each picture. It reuses the seed row's look so the two
+      // "copy" affordances in this dialog read as the same kind of control.
+      '.cfp-imgActions{display:flex;align-items:center;gap:8px;margin-top:6px}' +
+      // A grid cell now holds a picture AND its copy button, so the grid's
+      // `align-items:start` applies to the wrapper rather than to each button.
+      //
+      // `align-items:flex-start` on the column is load-bearing: a flex column
+      // stretches its children across the full width by default, which turned
+      // the copy button into a full-width bar instead of a small control that
+      // hugs its label.
+      '.cfp-cell{display:flex;flex-direction:column;align-items:flex-start;min-width:0}' +
+      '.cfp-imgCopy{border:1px solid var(--dsw-alias-border-l1);border-radius:6px;' +
+      'background:transparent;color:var(--dsw-alias-label-tertiary);font-family:inherit;' +
+      'font-size:10.5px;padding:3px 8px;cursor:pointer;' +
+      'transition:color .15s ease,border-color .15s ease}' +
+      '.cfp-imgCopy:hover{color:var(--cfp-accent,#4d6bfe);border-color:var(--cfp-accent,#4d6bfe)}' +
+      '.cfp-imgCopy[data-state="busy"]{cursor:default;opacity:.6}' +
+      '.cfp-imgCopy[data-state="done"]{color:var(--dsw-alias-state-success-primary,#22c55e);' +
+      'border-color:var(--dsw-alias-state-success-primary,#22c55e)}' +
+      '.cfp-imgCopy[data-state="fail"]{color:var(--dsw-alias-state-error-primary,#ec1313);' +
+      'border-color:var(--dsw-alias-state-error-primary,#ec1313)}' +
+      '.cfp-imgNote{font-size:10.5px;color:var(--dsw-alias-label-tertiary);line-height:15px}' +
       '.cfp-modalNote{padding:10px 0 0;color:var(--dsw-alias-label-tertiary);' +
       'font-size:11px;line-height:16px}' +
       '@media (max-width:900px){.cfp-label{display:none}.cfp-meta{display:none}}' +
@@ -1419,6 +1462,11 @@ window.__ModuleLoader__.load({
               src: src,
               alt: alt || t('task.lightbox'),
               onError: function () { setFailed(true); },
+              // Clicking the picture closes it too. Requested explicitly: the
+              // picture is what fills the screen, so it is the thing a user
+              // aims at, and hunting for a small ✕ or empty margin first is
+              // more work than the action is worth.
+              onClick: function () { onClose(); },
             }),
         h('button', {
           className: 'cfp-lightboxClose',
@@ -1432,6 +1480,95 @@ window.__ModuleLoader__.load({
           },
         }, '\u2715')
       );
+    }
+
+    /**
+     * Put an image on the clipboard, re-encoding to PNG if needed.
+     *
+     * `navigator.clipboard.write()` accepts only image/png in Chromium — a webp
+     * Blob is rejected outright — and the proxy serves webp (that is what keeps
+     * a 4K PNG from being carried at full weight for a thumbnail). So the blob
+     * is decoded and repainted through a canvas, which also loses nothing the
+     * user can see: PNG is lossless.
+     *
+     * Returns true when the clipboard actually holds the picture.
+     */
+    function copyImageBlob(blob) {
+      function writeAsPng(canvasBlob) {
+        try {
+          if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function') {
+            return Promise.resolve(false);
+          }
+          // `ClipboardItem` itself can be missing even when clipboard.write is
+          // there, so it is checked separately rather than assumed.
+          if (typeof ClipboardItem === 'undefined') return Promise.resolve(false);
+          return navigator.clipboard
+            .write([new ClipboardItem({ 'image/png': canvasBlob })])
+            .then(function () { return true; })
+            .catch(function () { return false; });
+        } catch (error) {
+          return Promise.resolve(false);
+        }
+      }
+
+      // Already PNG: no re-encode, straight to the clipboard.
+      if (blob && blob.type === 'image/png') return writeAsPng(blob);
+
+      return new Promise(function (resolve) {
+        var url = null;
+        var img = null;
+        try {
+          url = URL.createObjectURL(blob);
+          img = new Image();
+        } catch (error) {
+          resolve(false);
+          return;
+        }
+
+        img.onload = function () {
+          try {
+            var canvas = document.createElement('canvas');
+            canvas.width = img.naturalWidth || img.width;
+            canvas.height = img.naturalHeight || img.height;
+            if (!canvas.width || !canvas.height) {
+              resolve(false);
+              return;
+            }
+            var ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(false);
+              return;
+            }
+            // A transparent PNG pasted into a dark app is unreadable, so give
+            // it white underneath rather than letting the app show through.
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0);
+            canvas.toBlob(function (png) {
+              if (!png) {
+                resolve(false);
+                return;
+              }
+              writeAsPng(png).then(resolve);
+            }, 'image/png');
+          } catch (error) {
+            resolve(false);
+          } finally {
+            try { URL.revokeObjectURL(url); } catch (error) { /* ignore */ }
+          }
+        };
+
+        img.onerror = function () {
+          try { URL.revokeObjectURL(url); } catch (error) { /* ignore */ }
+          resolve(false);
+        };
+
+        try {
+          img.src = url;
+        } catch (error) {
+          resolve(false);
+        }
+      });
     }
 
     /**
@@ -1463,6 +1600,13 @@ window.__ModuleLoader__.load({
       var copyState = React.useState('');
       var copyNote = copyState[0];
       var setCopyNote = copyState[1];
+
+      // Per-image copy state: `{ [index]: { state, label } }`. Keyed by index
+      // because the dialog can show several pictures, and pressing one copy
+      // button must not relabel another.
+      var imageCopyState = React.useState({});
+      var imageCopied = imageCopyState[0];
+      var setImageCopied = imageCopyState[1];
 
       var closeRef = React.useRef(null);
 
@@ -1513,6 +1657,56 @@ window.__ModuleLoader__.load({
         });
       }
 
+      /**
+       * Fetch one image and put it on the clipboard.
+       *
+       * The bytes come from this plugin's own proxy rather than from the
+       * <img> already on screen: an <img> cannot be read back into a Blob
+       * without a canvas round-trip that would taint or re-encode it, and the
+       * proxy is same-origin so `fetch` just works.
+       *
+       * `state` is per image index so pressing one button cannot put another
+       * into "copying…" — the dialog can show three pictures at once.
+       */
+      function onCopyImage(index) {
+        function mark(state, label) {
+          setImageCopied(function (previous) {
+            var next = {};
+            for (var key in previous) {
+              if (Object.prototype.hasOwnProperty.call(previous, key)) next[key] = previous[key];
+            }
+            next[index] = { state: state, label: label };
+            return next;
+          });
+          if (state !== 'busy') {
+            setTimeout(function () {
+              setImageCopied(function (previous) {
+                var next = {};
+                for (var key in previous) {
+                  if (Object.prototype.hasOwnProperty.call(previous, key)) next[key] = previous[key];
+                }
+                delete next[index];
+                return next;
+              });
+            }, 2000);
+          }
+        }
+
+        mark('busy', t('task.copyImageBusy'));
+        fetch(API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + index, { cache: 'no-store' })
+          .then(function (res) {
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            return res.blob();
+          })
+          .then(function (blob) { return copyImageBlob(blob); })
+          .then(function (ok) {
+            mark(ok ? 'done' : 'fail', ok ? t('task.copyImageOk') : t('task.copyImageFail'));
+          })
+          .catch(function () {
+            mark('fail', t('task.copyImageFail'));
+          });
+      }
+
       function onKeyDown(event) {
         if (event.key === 'Escape') {
           event.stopPropagation();
@@ -1539,58 +1733,86 @@ window.__ModuleLoader__.load({
         if (hasImages) {
           if (task.images && task.images.length) {
             var count = task.images.length;
+
+            /**
+             * The copy control under one picture.
+             *
+             * While copying it says so and stops accepting presses; afterwards
+             * it reports the outcome for a moment and returns to its label. The
+             * state lives per index so three buttons never share one label.
+             */
+            function copyControl(index) {
+              var entry = imageCopied[index] || null;
+              var label = entry && entry.label ? entry.label : t('task.copyImage');
+              return h('button', {
+                className: 'cfp-imgCopy',
+                type: 'button',
+                key: 'copy' + index,
+                'data-state': entry ? entry.state : 'idle',
+                title: t('task.copyImage') + ' · ' + t('task.copyImageHint'),
+                disabled: !!(entry && entry.state === 'busy'),
+                onClick: function (event) {
+                  event.stopPropagation();
+                  onCopyImage(index);
+                },
+              }, label);
+            }
+
             var cells = [];
             for (var i = 0; i < count; i += 1) {
-              cells.push(h('button', {
-                className: 'cfp-thumb',
-                type: 'button',
-                key: 'img' + i,
-                title: task.images[i].filename,
-                // The accessible name says what pressing it does and where this
-                // image sits in the set — a bare filename would not tell a
-                // screen-reader user that this control opens a viewer.
-                'aria-label': fill(t('task.lightboxOpen'), { index: i + 1, count: count }),
-                // A click opens the lightbox at this index. It used to call
-                // window.open() on the proxy URL, which handed the image to a
-                // new browser tab: on the desktop shell that is a whole new
-                // window, and the user lost their place in the conversation.
-                onClick: function (index) {
-                  return function () { setLightboxIndex(index); };
-                }(i),
-              },
-                // The proxy is same-origin, so this load is not affected by how
-                // ComfyUI was launched or by a page-level CSP.
-                h('img', {
-                  src: API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + i,
-                  alt: fill(t('task.images'), { n: i + 1 }),
-                  loading: 'lazy',
-                  onError: function (event) {
-                    // Either the file was deleted, or ComfyUI is no longer
-                    // running and this image was never cached. Hiding the cell
-                    // silently would leave an empty gap with no explanation, so
-                    // it is replaced by a short note.
-                    try {
-                      var img = event.target;
-                      var cell = img && img.closest ? img.closest('.cfp-thumb') : null;
-                      if (!cell) return;
-                      cell.style.display = '';
-                      cell.setAttribute('data-unavailable', 'true');
-                      while (cell.firstChild) cell.removeChild(cell.firstChild);
-                      cell.appendChild(document.createTextNode(t('task.imageUnavailable')));
-                    } catch (error) { /* ignore */ }
-                  },
-                }),
-                h('span', { className: 'cfp-thumbBadge' }, String(i + 1))
+              cells.push(h('div', { className: 'cfp-cell', key: 'cell' + i },
+                h('button', {
+                  className: 'cfp-thumb',
+                  type: 'button',
+                  // The accessible name says what pressing it does and where
+                  // this image sits in the set — a bare filename would not tell
+                  // a screen-reader user that this control opens a viewer.
+                  'aria-label': fill(t('task.lightboxOpen'), { index: i + 1, count: count }),
+                  title: task.images[i].filename,
+                  // A click opens the lightbox at this index. It used to call
+                  // window.open() on the proxy URL, which handed the image to a
+                  // new browser tab: on the desktop shell that is a whole new
+                  // window, and the user lost their place in the conversation.
+                  onClick: function (index) {
+                    return function () { setLightboxIndex(index); };
+                  }(i),
+                },
+                  // The proxy is same-origin, so this load is not affected by how
+                  // ComfyUI was launched or by a page-level CSP.
+                  h('img', {
+                    src: API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + i,
+                    alt: fill(t('task.images'), { n: i + 1 }),
+                    loading: 'lazy',
+                    onError: function (event) {
+                      // Either the file was deleted, or ComfyUI is no longer
+                      // running and this image was never cached. Hiding the cell
+                      // silently would leave an empty gap with no explanation, so
+                      // it is replaced by a short note.
+                      try {
+                        var img = event.target;
+                        var cell = img && img.closest ? img.closest('.cfp-thumb') : null;
+                        if (!cell) return;
+                        cell.style.display = '';
+                        cell.setAttribute('data-unavailable', 'true');
+                        while (cell.firstChild) cell.removeChild(cell.firstChild);
+                        cell.appendChild(document.createTextNode(t('task.imageUnavailable')));
+                      } catch (error) { /* ignore */ }
+                    },
+                  }),
+                  h('span', { className: 'cfp-thumbBadge' }, String(i + 1))
+                ),
+                copyControl(i)
               ));
             }
 
             // One image is the common case, so it gets its own element: a
             // one-column grid would cap it at a third of the width.
-            var imageBody = count === 1
-              ? h('button', {
+            var imageBody;
+            if (count === 1) {
+              imageBody = h('div', { className: 'cfp-cell' },
+                h('button', {
                   className: 'cfp-imgSingle',
                   type: 'button',
-                  key: 'single',
                   title: task.images[0].filename,
                   'aria-label': t('task.lightboxOpenOne'),
                   onClick: function () { setLightboxIndex(0); },
@@ -1610,8 +1832,12 @@ window.__ModuleLoader__.load({
                       cell.appendChild(document.createTextNode(t('task.imageUnavailable')));
                     } catch (error) { /* ignore */ }
                   },
-                }))
-              : h('div', { className: 'cfp-grid', 'data-cols': count === 2 ? '2' : '3' }, cells);
+                })),
+                copyControl(0)
+              );
+            } else {
+              imageBody = h('div', { className: 'cfp-grid', 'data-cols': count === 2 ? '2' : '3' }, cells);
+            }
 
             body.push(h('div', { className: 'cfp-sec', key: 'images' },
               h('div', { className: 'cfp-secHead' },
