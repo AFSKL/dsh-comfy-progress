@@ -81,6 +81,8 @@ window.__ModuleLoader__.load({
       'settings.baseUrl.hint': '默认 http://127.0.0.1:8188，换端口时改这里。',
       'settings.historyCount': '历史任务条数',
       'settings.historyCount.hint': '队列下拉框里「已完成」最多显示几条，0 表示不显示历史。',
+      'settings.imageCacheTasks': '图片缓存任务数',
+      'settings.imageCacheTasks.hint': '最多保留几个任务的成品图在内存里，超出按最久没用淘汰。调小可省内存；0 表示不缓存（ComfyUI 关掉后就看不到图了）。',
       'settings.saveOk': '已保存',
       'settings.saveFail': '保存失败',
       'settings.reset': '恢复默认',
@@ -208,6 +210,8 @@ window.__ModuleLoader__.load({
       'settings.baseUrl.hint': 'Defaults to http://127.0.0.1:8188; change it when the port changes.',
       'settings.historyCount': 'Finished tasks to keep',
       'settings.historyCount.hint': 'How many completed tasks the queue panel lists; 0 hides the history entirely.',
+      'settings.imageCacheTasks': 'Tasks to keep images for',
+      'settings.imageCacheTasks.hint': 'How many finished tasks keep their images in memory, least-recently-used evicted first. Lower it to save memory; 0 disables the cache, so images stop loading once ComfyUI is gone.',
       'settings.saveOk': 'Saved',
       'settings.saveFail': 'Save failed',
       'settings.reset': 'Reset to defaults',
@@ -2724,6 +2728,14 @@ window.__ModuleLoader__.load({
               type: 'number', className: 'cfps-number', min: 0, max: 50, step: 1,
               value: eff.historyCount, 'aria-label': t('settings.historyCount'),
               onChange: function (e) { commit({ historyCount: Number(e.target.value) }); },
+            })),
+          cfpControlRow('imageCacheTasks', t('settings.imageCacheTasks'), t('settings.imageCacheTasks.hint'),
+            h('input', {
+              // 500 is the Host's own ceiling; offering more here would let the
+              // page promise a number the Host silently clamps back.
+              type: 'number', className: 'cfps-number', min: 0, max: 500, step: 1,
+              value: eff.imageCacheTasks, 'aria-label': t('settings.imageCacheTasks'),
+              onChange: function (e) { commit({ imageCacheTasks: Number(e.target.value) }); },
             }))
         ]),
 

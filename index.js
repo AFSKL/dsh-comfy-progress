@@ -52,6 +52,7 @@ const DEFAULTS = {
   barHeight: 6,
   showSheen: true,
   historyCount: 10,
+  imageCacheTasks: 50,
 };
 
 function clampInt(value, min, max, fallback) {
@@ -107,6 +108,13 @@ function readConfig(input) {
     // 0 disables the finished list entirely; the cap keeps the poller's history
     // request and the panel's scroll height bounded.
     historyCount: clampInt(cfg.historyCount, 0, 50, DEFAULTS.historyCount),
+    // How many finished tasks keep their images in memory. The default suits
+    // ordinary 1–3 MP renders; a user running 4K+ outputs can easily hold
+    // several MB per task even after the webp re-encode, so this is theirs to
+    // tune. 0 turns the cache off: images are then fetched live on every view,
+    // which is exactly the behaviour before the cache existed (thumbnails stop
+    // working once ComfyUI goes away).
+    imageCacheTasks: clampInt(cfg.imageCacheTasks, 0, 500, DEFAULTS.imageCacheTasks),
   };
 }
 
@@ -289,20 +297,38 @@ export function apply(ctx, config) {
   // Deliberately in memory, not on disk: the finished list is already
   // session-scoped, so images that outlived a restart would be orphaned with no
   // list pointing at them.
-  //
-  // The budget is a task count rather than a byte limit, because the payload is
-  // a re-encoded webp of unknown size; IMAGE_CACHE_TASKS × a few hundred KB
-  // keeps the whole cache in the low tens of megabytes. Eviction is by insertion
-  // order (Map keeps it), which approximates least-recently-used closely enough
-  // for a cache that is only read when a dialog opens.
-  const IMAGE_CACHE_TASKS = 50;
   /** promptId -> Map<index, { buffer, contentType }> */
   const imageCache = new Map();
   /** promptIds currently being fetched, so concurrent requests share one fetch. */
   const imagePrefetch = new Map();
 
+  /**
+   * Trim the image cache to the configured number of tasks.
+   *
+   * The budget is a task count rather than a byte limit because the payload is
+   * a re-encoded webp of unknown size; a count is predictable and is what the
+   * settings page can meaningfully offer. The number now comes from
+   * `cfg.imageCacheTasks`, so a user rendering very large pictures can lower it
+   * (or raise it, at their own memory cost) instead of living with a constant.
+   *
+   * Eviction is by insertion order (Map keeps it), which approximates
+   * least-recently-used closely enough for a cache only read when a dialog
+   * opens — `readCachedImage` re-inserts on every hit, so it is genuinely LRU.
+   */
+  function trimImageCache() {
+    const limit = Math.max(0, Number(cfg.imageCacheTasks) || 0);
+    while (imageCache.size > limit) {
+      const oldest = imageCache.keys().next();
+      if (oldest.done) break;
+      imageCache.delete(oldest.value);
+    }
+  }
+
   function cacheImage(id, index, entry) {
     if (!id || !entry) return;
+    // A disabled cache must not accumulate anything at all: skip the store
+    // rather than store-then-evict, which would still hold one task.
+    if (!(Number(cfg.imageCacheTasks) > 0)) return;
     let perTask = imageCache.get(id);
     if (!perTask) {
       perTask = new Map();
@@ -312,11 +338,7 @@ export function apply(ctx, config) {
     // Re-insert so the LRU order reflects use, not first fetch.
     imageCache.delete(id);
     imageCache.set(id, perTask);
-    while (imageCache.size > IMAGE_CACHE_TASKS) {
-      const oldest = imageCache.keys().next();
-      if (oldest.done) break;
-      imageCache.delete(oldest.value);
-    }
+    trimImageCache();
   }
 
   function readCachedImage(id, index) {
@@ -605,6 +627,11 @@ export function apply(ctx, config) {
     saved = nextSaved && typeof nextSaved === 'object' ? nextSaved : {};
     cfg = readConfig({ ...base, ...saved });
     tracker.showFinishedMs = cfg.showFinishedMs;
+    // Apply a lowered cache limit at once. Without this the new number would
+    // only take effect the next time an image is cached, so a user who just cut
+    // the limit would keep holding the old amount of memory until another job
+    // finished.
+    trimImageCache();
   }
 
   const snapshot = () => {
@@ -623,6 +650,11 @@ export function apply(ctx, config) {
       queue: buildQueueRows(),
       historyCount: cfg.historyCount,
       historyOk: historyState.ok,
+      // Counts, not bytes: the client does not need to know the payload size,
+      // but exposing how many tasks are actually held lets the settings page
+      // show a truthful statement instead of repeating the configured ceiling.
+      imageCacheTasks: cfg.imageCacheTasks,
+      imageCacheHeld: imageCache.size,
       // Exposed so the actual painted colour can be inspected from outside
       // instead of inferred from the stylesheet.
       clientDiag,

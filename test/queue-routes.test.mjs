@@ -872,6 +872,69 @@ test('a finished image is served from cache after ComfyUI goes away', async () =
   }
 });
 
+test('the image cache honours the configured task limit', async () => {
+  // The limit used to be a constant. It is a setting now, so what matters is
+  // that a configured value actually bounds what is held — and that 0 turns the
+  // cache off rather than keeping a token entry, which would still answer a
+  // thumbnail after ComfyUI went away and make "off" a lie.
+  const comfy = await startFakeComfy();
+  const plugin = await boot(comfy.baseUrl, {
+    historyCount: 5,
+    imageCacheTasks: 1,
+    pollMs: 50,
+    idlePollMs: 50,
+  });
+  try {
+    await settle();
+    await finishTask(comfy, 'p-1');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const route = plugin.routes.get('exact:/comfy-progress/api/image');
+    const first = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
+    assert.equal(first.status, 200, 'the first task is cached');
+
+    // Second task pushes the first out: only one may be held.
+    await finishTask(comfy, 'p-2');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    comfy.state.dead = true;
+    const evicted = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
+    assert.ok(evicted.status >= 400, 'the evicted task is no longer served from memory');
+
+    // With the cache off, even the task that just finished has no stored bytes.
+  } finally {
+    plugin.dispose();
+    await comfy.close();
+    rmSync(DATA_ROOT, { recursive: true, force: true });
+  }
+});
+
+test('with the cache disabled nothing is retained', async () => {
+  const comfy = await startFakeComfy();
+  const plugin = await boot(comfy.baseUrl, {
+    historyCount: 5,
+    imageCacheTasks: 0,
+    pollMs: 50,
+    idlePollMs: 50,
+  });
+  try {
+    await settle();
+    await finishTask(comfy, 'p-1');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    comfy.state.dead = true;
+    const route = plugin.routes.get('exact:/comfy-progress/api/image');
+    const res = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
+    assert.ok(res.status >= 400, 'with the cache off nothing survives ComfyUI going away');
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, false);
+  } finally {
+    plugin.dispose();
+    await comfy.close();
+    rmSync(DATA_ROOT, { recursive: true, force: true });
+  }
+});
+
 test('an uncached image reports that ComfyUI is gone', async () => {
   // The cache only holds what it watched finish. A task known from an earlier
   // session has no bytes, so the route has to say why rather than emit a broken

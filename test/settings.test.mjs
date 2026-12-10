@@ -118,6 +118,20 @@ test('settings route: defaults merge, save, reload, reset', async () => {
     r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ barHeight: 999 })));
     assert.equal(r.body.effective.barHeight, 16, 'clamped to the schema maximum');
 
+    // 7b. The image cache limit is a real setting now, with its own bounds.
+    //     The default is what the constant used to be, so upgrading users see
+    //     no change until they touch it.
+    r = await call('/comfy-progress/api/config?reset=1');
+    assert.equal(r.body.effective.imageCacheTasks, 50, 'defaults to the old constant');
+    r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ imageCacheTasks: 5 })));
+    assert.equal(r.body.effective.imageCacheTasks, 5, 'saved value wins');
+    r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ imageCacheTasks: -3 })));
+    assert.equal(r.body.effective.imageCacheTasks, 0, 'negative clamps to 0 (cache off)');
+    r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ imageCacheTasks: 99999 })));
+    assert.equal(r.body.effective.imageCacheTasks, 500, 'clamped to the schema maximum');
+    r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ imageCacheTasks: 'abc' })));
+    assert.equal(r.body.effective.imageCacheTasks, 50, 'unparsable input falls back to the default');
+
     // 8. POST is refused — the shell would answer 405 before the route anyway,
     //    so the route must reject it too rather than half-implement it.
     r = await call('/comfy-progress/api/config?set=' + encodeURIComponent(JSON.stringify({ barHeight: 7 })));

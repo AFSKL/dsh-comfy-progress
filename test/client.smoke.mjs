@@ -216,6 +216,7 @@ test('the dictionary covers every key the row can ask for', () => {
     'settings.dockInsetPx', 'settings.dockInsetPx.hint',
     'settings.showFinishedMs', 'settings.showFinishedMs.hint',
     'settings.historyCount', 'settings.historyCount.hint',
+    'settings.imageCacheTasks', 'settings.imageCacheTasks.hint',
     'settings.baseUrl', 'settings.baseUrl.hint',
     'settings.saveOk', 'settings.saveFail', 'settings.reset', 'settings.resetOk',
     'settings.loading', 'settings.seconds',
