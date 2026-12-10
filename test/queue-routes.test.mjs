@@ -703,6 +703,78 @@ test('/api/image rejects a non-GET verb and a missing id', async () => {
   });
 });
 
+/**
+ * `raw=1` is what makes "copy the original" true.
+ *
+ * The whole feature rests on one upstream detail: ComfyUI returns the stored
+ * file untouched when `preview` is absent, and a lossy webp re-encode when it
+ * is present. So the test asserts on the QUERY the fake ComfyUI actually
+ * received — a thumbnail request must carry `preview`, a raw one must not.
+ *
+ * It also pins the caching split: a finished task's thumbnail is already
+ * prefetched, so it must NOT go upstream again, while a raw original is never
+ * cached and therefore must.
+ */
+test('/api/image sends preview for thumbnails and omits it for raw originals', async () => {
+  await withPlugin(async (routes, comfy) => {
+    await finishTask(comfy, 'p-1');
+    const route = routes.get('exact:/comfy-progress/api/image');
+
+    // The completed job's thumbnail was pulled down by the prefetch; asking
+    // for it again is a pure memory read.
+    comfy.state.viewQueries.length = 0;
+    const thumb = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
+    assert.equal(thumb.status, 200);
+    assert.equal(comfy.state.viewQueries.length, 0, 'the prefetched thumbnail is served from memory');
+
+    // A raw request must never be answered from that cache: it holds webp.
+    comfy.state.viewQueries.length = 0;
+    const raw = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0&raw=1' });
+    assert.equal(raw.status, 200);
+    assert.equal(comfy.state.viewQueries.length, 1, 'the raw request reached upstream');
+    assert.doesNotMatch(
+      comfy.state.viewQueries[0],
+      /preview=/,
+      'a raw request must NOT ask for a re-encode, or it is not the original',
+    );
+
+    // And it is not kept: a second press fetches again rather than replaying
+    // the first answer.
+    comfy.state.viewQueries.length = 0;
+    const rawAgain = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0&raw=1' });
+    assert.equal(rawAgain.status, 200);
+    assert.equal(comfy.state.viewQueries.length, 1, 'a raw request is not cached');
+    assert.doesNotMatch(comfy.state.viewQueries[0], /preview=/, 'and still without preview');
+
+    // The cached thumbnail is still there, untouched by the raw fetches.
+    comfy.state.viewQueries.length = 0;
+    const thumbAgain = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
+    assert.equal(thumbAgain.status, 200);
+    assert.equal(comfy.state.viewQueries.length, 0, 'the thumbnail is still served from memory');
+  }, { pollMs: 50, idlePollMs: 50 });
+});
+
+test('a deleted output file is reported as deleted, not as a copy failure', async () => {
+  await withPlugin(async (routes, comfy) => {
+    // The task must be one the poller actually watched, so its recorded outputs
+    // are what the route reads; a job the plugin never saw would fall through
+    // to "no such image" and prove nothing. The filename is absent from
+    // `state.files`, so the fake /view answers 404 exactly like a deleted file.
+    await finishTask(comfy, 'p-1', {
+      outputs: { '9': { images: [{ filename: 'deleted.png', subfolder: '', type: 'output' }] } },
+    });
+    const res = await call(routes.get('exact:/comfy-progress/api/image'), {
+      url: '/comfy-progress/api/image?id=p-1&i=0&raw=1',
+    });
+    assert.equal(res.status, 404);
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, false);
+    // The user pressed "copy the original" on a task the list still shows, so
+    // the honest reason is that the file is gone — not a generic error.
+    assert.equal(payload.error, '原图已被删除或移动');
+  }, { pollMs: 50, idlePollMs: 50 });
+});
+
 // --------------------------------------------------------------- snapshot
 
 test('the snapshot carries the queue without prompt text', async () => {

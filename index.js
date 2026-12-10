@@ -336,8 +336,16 @@ export function apply(ctx, config) {
    * Concurrent callers for the same task share a single fetch: the dialog
    * renders its thumbnails at once, and without this every grid cell would open
    * its own request for a picture that is already on its way.
+   *
+   * `raw` asks for the ORIGINAL file instead of the webp re-encode. "Copy the
+   * original" is only honest if the bytes really are the original: a webp that
+   * has been through a lossy re-encode is not, however good it looks (a real
+   * 2880x1632 PNG comes out at 6.5 MB and its webp at 0.6 MB — a 10:1 loss).
+   * Raw results are NOT cached: they are ten times the size, they are wanted
+   * once per copy press, and the 50-task budget is sized for the webp payload.
    */
-  async function fetchAndCacheImage(id, index, entry) {
+  async function fetchAndCacheImage(id, index, entry, options) {
+    const raw = !!(options && options.raw);
     const images = extractImages(entry && entry.outputs);
     const image = imageAt(images, index);
     if (!image) return null;
@@ -345,14 +353,18 @@ export function apply(ctx, config) {
     const query = new URLSearchParams({ filename: image.filename, type: image.type });
     if (image.subfolder) query.set('subfolder', image.subfolder);
     // Re-encode to webp (no resize) so a 4K PNG is not carried at full weight.
-    query.set('preview', 'webp;90');
+    // Omitting the parameter is what makes ComfyUI send the stored file as-is.
+    if (!raw) query.set('preview', 'webp;90');
 
     const { buffer, contentType } = await getImage(
       `${cfg.baseUrl}/view?${query.toString()}`,
-      Math.max(cfg.requestTimeoutMs, 5000),
+      // A raw original can be several megabytes, so it gets a longer timeout
+      // than a thumbnail: 5 s is generous for a thumbnail and tight for a
+      // 4K PNG on a busy disk.
+      Math.max(cfg.requestTimeoutMs, raw ? 15000 : 5000),
     );
     const cached = { buffer, contentType };
-    cacheImage(id, index, cached);
+    if (!raw) cacheImage(id, index, cached);
     return cached;
   }
 
@@ -1074,12 +1086,17 @@ export function apply(ctx, config) {
           return;
         }
         const index = Number(params.get('i'));
+        // `raw=1` returns the stored original instead of the webp re-encode.
+        // It deliberately bypasses the memory cache: that cache holds webp, so
+        // a cache hit here would hand back exactly the lossy bytes this flag
+        // exists to avoid.
+        const wantRaw = params.get('raw') === '1';
 
         try {
           // The cache answers first. That is what keeps the panel usable after
           // ComfyUI shuts down: a finished task's bytes were pulled down when it
           // completed, so no upstream request is needed to show them again.
-          const cached = readCachedImage(id, index);
+          const cached = wantRaw ? null : readCachedImage(id, index);
           if (cached) {
             res.writeHead(200, {
               'content-type': cached.contentType,
@@ -1125,15 +1142,20 @@ export function apply(ctx, config) {
           }
 
           // Not cached: fetch once and keep it, so a second view — and any view
-          // after ComfyUI goes away — is served from memory.
-          const fetched = await fetchAndCacheImage(id, index, entry);
+          // after ComfyUI goes away — is served from memory. A raw request is
+          // not kept: it is ten times the size and is wanted once per press.
+          const fetched = await fetchAndCacheImage(id, index, entry, { raw: wantRaw });
 
           res.writeHead(200, {
             'content-type': fetched.contentType,
             'content-length': String(fetched.buffer.length),
             // A finished job's files never change, so the browser may cache
             // them; a running job's preview may, so use no-store for that.
-            'cache-control': entry.state === 'finished' ? 'private, max-age=3600' : 'no-store',
+            // A raw original is never cached here either — it is fetched fresh
+            // so that "copy the original" cannot be served from a stale copy.
+            'cache-control': (wantRaw || entry.state !== 'finished')
+              ? 'no-store'
+              : 'private, max-age=3600',
           });
           res.end(verb === 'HEAD' ? undefined : fetched.buffer);
         } catch (error) {
@@ -1146,7 +1168,9 @@ export function apply(ctx, config) {
             status,
             offline
               ? 'ComfyUI 未连接，这张图没有缓存'
-              : String((error && error.message) || error),
+              : // A 404 here means the file is no longer on the ComfyUI host —
+                // the job is recorded but its output was deleted or moved.
+                '原图已被删除或移动',
           );
         }
       },

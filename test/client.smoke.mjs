@@ -236,9 +236,13 @@ test('the dictionary covers every key the row can ask for', () => {
     // Lightbox: the dialog label, the close tooltip, and the failure sentence.
     'task.lightbox', 'task.lightboxClose', 'task.lightboxFail', 'task.lightboxHint',
     'task.lightboxOpen', 'task.lightboxOpenOne',
-    // Copy-original: label, hover hint, and the three outcomes.
+    // Copy-original: label, hover hint, and the outcomes.
     'task.copyImage', 'task.copyImageHint', 'task.copyImageBusy',
     'task.copyImageOk', 'task.copyImageFail', 'task.copyImageNoSupport',
+    // Offline the button renames itself rather than quietly copying less.
+    'task.copyImageLossy', 'task.copyImageLossyHint', 'task.copyImageLossyOk',
+    // A recorded job whose file is gone says so instead of "copy failed".
+    'task.copyImageGone',
   ];
   for (const key of required) {
     assert.equal(typeof dicts.zh[key], 'string', `zh.${key}`);
@@ -487,9 +491,53 @@ test('copying an image re-encodes webp to png for the clipboard', () => {
   // The bytes come from the plugin's own proxy, so fetch is same-origin and no
   // canvas-tainting or CORS round-trip is involved.
   assert.ok(
-    /fetch\(API_IMAGE \+ '\?id=' \+ encodeURIComponent\(taskId\) \+ '&i=' \+ index/.test(SRC),
+    /fetch\(\s*API_IMAGE \+ '\?id=' \+ encodeURIComponent\(taskId\) \+ '&i=' \+ index/.test(SRC),
     'the copy path fetches through the plugin proxy',
   );
+});
+
+/**
+ * Online means the original; offline means the cached re-encode, and the
+ * button says which one it is offering.
+ *
+ * The distinction is the whole point: a 2880x1632 PNG is 6.5 MB and the same
+ * picture as webp is 0.6 MB. Handing back the webp while the button still
+ * reads "复制原图" would be a quiet lie about what the user just put on their
+ * clipboard.
+ */
+test('copy asks for the original when online and says so when it cannot', () => {
+  // Online: the request carries raw=1, which makes the Host skip the webp
+  // re-encode entirely.
+  assert.ok(/var raw = !!online;/.test(SRC), 'the copy path keys off the online flag');
+  assert.ok(
+    /\(raw \? '&raw=1' : ''\)/.test(SRC),
+    'an online copy asks the proxy for the raw original',
+  );
+
+  // Offline: the label itself changes, rather than silently downgrading.
+  assert.ok(/var idleLabel = online \? t\('task\.copyImage'\) : t\('task\.copyImageLossy'\)/.test(SRC),
+    'the idle label depends on whether ComfyUI is reachable');
+  assert.ok(/data-lossy': online \? 'false' : 'true'/.test(SRC), 'the button marks itself as lossy');
+
+  // Both labels are real sentences in both languages.
+  const zh = (() => {
+    const { ctx, dictionaries } = makeCtx();
+    loaded[0].factory(fakeRequire).apply(ctx);
+    return dictionaries[0].dicts.zh;
+  })();
+  assert.notEqual(zh['task.copyImage'], zh['task.copyImageLossy'], 'the two labels differ');
+  assert.ok(/ComfyUI/.test(zh['task.copyImageLossyHint']), 'the offline hint names ComfyUI as the cause');
+
+  // A recorded task whose file is gone gets its own sentence, not "copy failed".
+  assert.ok(/res\.status === 404/.test(SRC), 'a 404 is detected');
+  assert.ok(/task\.copyImageGone/.test(SRC), 'the gone case has its own message');
+  assert.equal(zh['task.copyImageGone'], '原图已被删除或移动', 'the gone message is the agreed wording');
+
+  // The dialog takes the flag as a prop instead of polling again: the chip
+  // already re-renders every 400 ms, and a second poll inside the dialog would
+  // be a second stream of requests for one boolean.
+  assert.ok(/var online = props\.online !== false;/.test(SRC), 'the dialog reads an online prop');
+  assert.ok(/online: status !== 'offline'/.test(SRC), 'the chip passes its existing status down');
 });
 
 test('each image gets its own copy button and its own state', () => {

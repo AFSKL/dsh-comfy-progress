@@ -135,9 +135,16 @@ window.__ModuleLoader__.load({
       'task.lightboxHint': 'Esc、点图片或点空白处都能关闭',
       'task.copyImage': '复制原图',
       'task.copyImageHint': '复制到剪贴板，可直接粘贴到聊天或文档',
+      // ComfyUI is down, so only the webp already in the cache can be copied.
+      // The label changes rather than lying: "copy the original" is a promise
+      // this path cannot keep.
+      'task.copyImageLossy': '复制压缩图',
+      'task.copyImageLossyHint': 'ComfyUI 未连接，只能复制压缩过的图。想要无损原图，请先打开 ComfyUI',
       'task.copyImageBusy': '复制中…',
       'task.copyImageOk': '已复制到剪贴板',
+      'task.copyImageLossyOk': '已复制（压缩版）',
       'task.copyImageFail': '复制失败',
+      'task.copyImageGone': '原图已被删除或移动',
       'task.copyImageNoSupport': '这个界面不支持复制图片',
     };
 
@@ -255,9 +262,13 @@ window.__ModuleLoader__.load({
       'task.lightboxHint': 'Press Escape, click the image, or click the backdrop',
       'task.copyImage': 'Copy image',
       'task.copyImageHint': 'Copy to the clipboard, ready to paste into a chat or a document',
+      'task.copyImageLossy': 'Copy compressed',
+      'task.copyImageLossyHint': 'ComfyUI is not reachable, so only the compressed copy can be copied. Open ComfyUI to copy the lossless original.',
       'task.copyImageBusy': 'Copying…',
       'task.copyImageOk': 'Copied to the clipboard',
+      'task.copyImageLossyOk': 'Copied (compressed)',
       'task.copyImageFail': 'Copy failed',
+      'task.copyImageGone': 'The original has been deleted or moved',
       'task.copyImageNoSupport': 'This surface cannot copy images',
     };
 
@@ -627,6 +638,10 @@ window.__ModuleLoader__.load({
       'border-color:var(--dsw-alias-state-success-primary,#22c55e)}' +
       '.cfp-imgCopy[data-state="fail"]{color:var(--dsw-alias-state-error-primary,#ec1313);' +
       'border-color:var(--dsw-alias-state-error-primary,#ec1313)}' +
+      // Offline: the button stays usable but is labelled "复制压缩图". A dashed
+      // border says "this is the lesser option" without the weight of a warning
+      // colour, which would suggest something is broken.
+      '.cfp-imgCopy[data-lossy="true"]{border-style:dashed}' +
       '.cfp-imgNote{font-size:10.5px;color:var(--dsw-alias-label-tertiary);line-height:15px}' +
       '.cfp-modalNote{padding:10px 0 0;color:var(--dsw-alias-label-tertiary);' +
       'font-size:11px;line-height:16px}' +
@@ -1584,6 +1599,12 @@ window.__ModuleLoader__.load({
       var taskId = props.taskId;
       var initialState = props.initialState;
       var onClose = props.onClose;
+      // Whether ComfyUI is reachable right now, from the snapshot the chip is
+      // already polling (POLL_MS). No extra request, no extra timer: the dialog
+      // simply reads a value its parent already has, and re-renders when it
+      // changes, so a ComfyUI that comes back flips the copy buttons over
+      // without the user reopening the dialog.
+      var online = props.online !== false;
 
       var state = React.useState({ loading: true, error: '', task: null });
       var view = state[0];
@@ -1665,10 +1686,20 @@ window.__ModuleLoader__.load({
        * without a canvas round-trip that would taint or re-encode it, and the
        * proxy is same-origin so `fetch` just works.
        *
+       * Two sources, chosen by whether ComfyUI is reachable:
+       *   online  → `&raw=1`, the stored original (a real PNG, lossless)
+       *   offline → the cached webp re-encode, repainted to PNG by the canvas
+       *
+       * Offline is still offered because the picture everyone can already see
+       * is worth copying; it is just labelled as compressed rather than passed
+       * off as the original.
+       *
        * `state` is per image index so pressing one button cannot put another
        * into "copying…" — the dialog can show three pictures at once.
        */
       function onCopyImage(index) {
+        var raw = !!online;
+
         function mark(state, label) {
           setImageCopied(function (previous) {
             var next = {};
@@ -1693,17 +1724,31 @@ window.__ModuleLoader__.load({
         }
 
         mark('busy', t('task.copyImageBusy'));
-        fetch(API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + index, { cache: 'no-store' })
+        fetch(
+          API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + index + (raw ? '&raw=1' : ''),
+          { cache: 'no-store' }
+        )
           .then(function (res) {
+            if (res.status === 404) {
+              // The job is recorded but the file is gone from the ComfyUI host.
+              // That is a different sentence from "copy failed".
+              var gone = new Error('gone');
+              gone.gone = true;
+              throw gone;
+            }
             if (!res.ok) throw new Error('HTTP ' + res.status);
             return res.blob();
           })
           .then(function (blob) { return copyImageBlob(blob); })
           .then(function (ok) {
-            mark(ok ? 'done' : 'fail', ok ? t('task.copyImageOk') : t('task.copyImageFail'));
+            if (!ok) {
+              mark('fail', t('task.copyImageFail'));
+              return;
+            }
+            mark('done', raw ? t('task.copyImageOk') : t('task.copyImageLossyOk'));
           })
-          .catch(function () {
-            mark('fail', t('task.copyImageFail'));
+          .catch(function (error) {
+            mark('fail', error && error.gone ? t('task.copyImageGone') : t('task.copyImageFail'));
           });
       }
 
@@ -1741,15 +1786,33 @@ window.__ModuleLoader__.load({
              * it reports the outcome for a moment and returns to its label. The
              * state lives per index so three buttons never share one label.
              */
+            /**
+             * The copy control under one picture.
+             *
+             * While copying it says so and stops accepting presses; afterwards
+             * it reports the outcome for a moment and returns to its label. The
+             * state lives per index so three buttons never share one label.
+             *
+             * When ComfyUI is unreachable the label itself changes to
+             * "复制压缩图" and the tooltip explains why. Renaming it is the
+             * honest option: the button says "复制原图", and offline it cannot
+             * deliver an original — only the cached webp re-encode.
+             */
             function copyControl(index) {
               var entry = imageCopied[index] || null;
-              var label = entry && entry.label ? entry.label : t('task.copyImage');
+              var idleLabel = online ? t('task.copyImage') : t('task.copyImageLossy');
+              var label = entry && entry.label ? entry.label : idleLabel;
+              var hint = online
+                ? t('task.copyImage') + ' · ' + t('task.copyImageHint')
+                : t('task.copyImageLossy') + ' · ' + t('task.copyImageLossyHint');
               return h('button', {
                 className: 'cfp-imgCopy',
                 type: 'button',
                 key: 'copy' + index,
                 'data-state': entry ? entry.state : 'idle',
-                title: t('task.copyImage') + ' · ' + t('task.copyImageHint'),
+                'data-lossy': online ? 'false' : 'true',
+                title: hint,
+                'aria-label': hint,
                 disabled: !!(entry && entry.state === 'busy'),
                 onClick: function (event) {
                   event.stopPropagation();
@@ -2346,6 +2409,10 @@ window.__ModuleLoader__.load({
               t: t,
               taskId: queue.active.id,
               initialState: queue.active.state,
+              // Read from the snapshot the chip already polls every 400 ms.
+              // Passing it down costs nothing extra and lets the copy buttons
+              // react to ComfyUI coming back while the dialog is open.
+              online: status !== 'offline',
               // Reopening the panel here is what makes inspecting several tasks
               // in a row cheap: without it every close drops the user back to a
               // collapsed chip and costs another click to get back in.
