@@ -141,8 +141,8 @@ window.__ModuleLoader__.load({
       'task.copyImageLossy': '复制压缩图',
       'task.copyImageLossyHint': 'ComfyUI 未连接，只能复制压缩过的图。想要无损原图，请先打开 ComfyUI',
       'task.copyImageBusy': '复制中…',
-      'task.copyImageOk': '已复制到剪贴板',
-      'task.copyImageLossyOk': '已复制（压缩版）',
+      'task.copyImageOk': '已复制原图 · {size}',
+      'task.copyImageLossyOk': '已复制压缩图 · {size}',
       'task.copyImageFail': '复制失败',
       'task.copyImageGone': '原图已被删除或移动',
       'task.copyImageNoSupport': '这个界面不支持复制图片',
@@ -265,8 +265,8 @@ window.__ModuleLoader__.load({
       'task.copyImageLossy': 'Copy compressed',
       'task.copyImageLossyHint': 'ComfyUI is not reachable, so only the compressed copy can be copied. Open ComfyUI to copy the lossless original.',
       'task.copyImageBusy': 'Copying…',
-      'task.copyImageOk': 'Copied to the clipboard',
-      'task.copyImageLossyOk': 'Copied (compressed)',
+      'task.copyImageOk': 'Copied the original · {size}',
+      'task.copyImageLossyOk': 'Copied compressed · {size}',
       'task.copyImageFail': 'Copy failed',
       'task.copyImageGone': 'The original has been deleted or moved',
       'task.copyImageNoSupport': 'This surface cannot copy images',
@@ -308,6 +308,21 @@ window.__ModuleLoader__.load({
       } catch (error) {
         return null;
       }
+    }
+
+    /**
+     * "6.5 MB" from a byte count.
+     *
+     * Used in the copy confirmation: the original and the re-encode differ by
+     * about 10x, so the size is the only visible evidence of which one the
+     * user actually got — nothing about the pasted picture itself shows it.
+     */
+    function formatBytes(bytes) {
+      var n = Number(bytes);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+      return (n / 1024 / 1024).toFixed(1) + ' MB';
     }
 
     function stageLabel(classType, t) {
@@ -1724,6 +1739,7 @@ window.__ModuleLoader__.load({
         }
 
         mark('busy', t('task.copyImageBusy'));
+        var sourceBytes = 0;
         fetch(
           API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + index + (raw ? '&raw=1' : ''),
           { cache: 'no-store' }
@@ -1739,13 +1755,19 @@ window.__ModuleLoader__.load({
             if (!res.ok) throw new Error('HTTP ' + res.status);
             return res.blob();
           })
-          .then(function (blob) { return copyImageBlob(blob); })
+          .then(function (blob) {
+            sourceBytes = blob.size || 0;
+            return copyImageBlob(blob);
+          })
           .then(function (ok) {
             if (!ok) {
               mark('fail', t('task.copyImageFail'));
               return;
             }
-            mark('done', raw ? t('task.copyImageOk') : t('task.copyImageLossyOk'));
+            // Say how big the bytes were. Without this there is no way to tell
+            // a real original from a re-encode after pasting into another app —
+            // and those two differ by roughly 10x, so the number is the proof.
+            mark('done', fill(raw ? t('task.copyImageOk') : t('task.copyImageLossyOk'), { size: formatBytes(sourceBytes) }));
           })
           .catch(function (error) {
             mark('fail', error && error.gone ? t('task.copyImageGone') : t('task.copyImageFail'));

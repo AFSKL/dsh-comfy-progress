@@ -540,6 +540,28 @@ test('copy asks for the original when online and says so when it cannot', () => 
   assert.ok(/online: status !== 'offline'/.test(SRC), 'the chip passes its existing status down');
 });
 
+test('the copy confirmation reports the byte size that was actually copied', () => {
+  // The size template exists in both dictionaries and is filled from the
+  // response, not hard-coded.
+  const { ctx, dictionaries } = makeCtx();
+  loaded[0].factory(fakeRequire).apply(ctx);
+  const zh = dictionaries[0].dicts.zh;
+  const en = dictionaries[0].dicts.en;
+
+  assert.match(zh['task.copyImageOk'], /\{size\}/, 'zh original confirmation interpolates a size');
+  assert.match(zh['task.copyImageLossyOk'], /\{size\}/, 'zh lossy confirmation interpolates a size');
+  assert.match(en['task.copyImageOk'], /\{size\}/, 'en original confirmation interpolates a size');
+
+  // The size is read off the response blob, so it describes what was copied
+  // rather than what was expected.
+  assert.ok(/sourceBytes = blob\.size \|\| 0/.test(SRC), 'the size comes from the fetched blob');
+  assert.ok(/formatBytes\(sourceBytes\)/.test(SRC), 'the size is formatted for display');
+
+  // The formatter is defensive: a missing size must not print "NaN MB".
+  assert.ok(/if \(!Number\.isFinite\(n\) \|\| n <= 0\) return ''/.test(SRC), 'the formatter handles a bad size');
+  assert.ok(/function formatBytes\(bytes\)/.test(SRC), 'the formatter exists');
+});
+
 test('each image gets its own copy button and its own state', () => {
   // One control per picture, labelled and disabled while it works.
   assert.ok(/className: 'cfp-imgCopy'/.test(SRC), 'the copy control exists');

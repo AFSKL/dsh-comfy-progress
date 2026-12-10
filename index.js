@@ -363,6 +363,16 @@ export function apply(ctx, config) {
       // 4K PNG on a busy disk.
       Math.max(cfg.requestTimeoutMs, raw ? 15000 : 5000),
     );
+    // A raw request must not come back as a webp. If it does, upstream served
+    // the re-encode anyway (a proxy, a changed ComfyUI, a channel parameter),
+    // and handing those bytes to the user while the button says "复制原图"
+    // would be exactly the quiet lie the raw path exists to prevent. Failing
+    // is better than silently downgrading.
+    if (raw && /^image\/webp\b/i.test(String(contentType || ''))) {
+      const err = new Error('upstream returned a webp for a raw request');
+      err.status = 502;
+      throw err;
+    }
     const cached = { buffer, contentType };
     if (!raw) cacheImage(id, index, cached);
     return cached;

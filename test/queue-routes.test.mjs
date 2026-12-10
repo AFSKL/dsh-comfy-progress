@@ -84,6 +84,9 @@ async function startFakeComfy() {
     },
     // Filenames the fake /view will serve; anything else is a 404.
     files: new Set(['done_00001_.png']),
+    // Forces /view to answer with webp even when `preview` was omitted. Used to
+    // prove the raw path refuses a downgrade instead of quietly serving one.
+    alwaysWebp: false,
   };
 
   const server = createServer((req, res) => {
@@ -157,7 +160,15 @@ async function startFakeComfy() {
         json({ error: 'not found' }, 404);
         return;
       }
-      res.writeHead(200, { 'content-type': 'image/webp' });
+      // Mirror ComfyUI: `preview` makes it re-encode to webp, its absence makes
+      // it serve the stored PNG untouched. The content type is what the raw
+      // path checks, so a fake that always said webp would be lying about the
+      // very behaviour under test.
+      if (state.alwaysWebp || url.searchParams.has('preview')) {
+        res.writeHead(200, { 'content-type': 'image/webp' });
+      } else {
+        res.writeHead(200, { 'content-type': 'image/png' });
+      }
       res.end(PNG_BYTES);
       return;
     }
@@ -751,6 +762,31 @@ test('/api/image sends preview for thumbnails and omits it for raw originals', a
     const thumbAgain = await call(route, { url: '/comfy-progress/api/image?id=p-1&i=0' });
     assert.equal(thumbAgain.status, 200);
     assert.equal(comfy.state.viewQueries.length, 0, 'the thumbnail is still served from memory');
+  }, { pollMs: 50, idlePollMs: 50 });
+});
+
+test('a raw request refuses to pass off a webp as the original', async () => {
+  await withPlugin(async (routes, comfy) => {
+    await finishTask(comfy, 'p-1');
+    // Upstream misbehaves: it re-encodes even though `preview` was omitted. A
+    // proxy, a different ComfyUI build, or an added channel parameter can all
+    // cause this. Serving those bytes while the button says "复制原图" would be
+    // exactly the quiet lie the raw path exists to prevent, so the route fails
+    // instead of returning them.
+    comfy.state.alwaysWebp = true;
+
+    const res = await call(routes.get('exact:/comfy-progress/api/image'), {
+      url: '/comfy-progress/api/image?id=p-1&i=0&raw=1',
+    });
+    assert.equal(res.status, 502, 'a downgraded raw request is an error, not a success');
+    const payload = JSON.parse(res.body);
+    assert.equal(payload.ok, false, 'no image bytes are handed over');
+
+    // The thumbnail path is unaffected: it wants the re-encode.
+    const thumb = await call(routes.get('exact:/comfy-progress/api/image'), {
+      url: '/comfy-progress/api/image?id=p-1&i=0',
+    });
+    assert.equal(thumb.status, 200, 'thumbnails still work');
   }, { pollMs: 50, idlePollMs: 50 });
 });
 
