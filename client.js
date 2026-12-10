@@ -127,6 +127,12 @@ window.__ModuleLoader__.load({
       'task.close': '关闭',
       'task.loading': '读取中…',
       'task.loadFail': '读取失败',
+      'task.lightbox': '图片预览',
+      'task.lightboxOpen': '查看第 {index} 张（共 {count} 张）',
+      'task.lightboxOpenOne': '查看原图',
+      'task.lightboxClose': '关闭图片预览',
+      'task.lightboxFail': '这张图打不开了',
+      'task.lightboxHint': 'Esc 或点空白处关闭',
     };
 
     var EN = {
@@ -235,6 +241,12 @@ window.__ModuleLoader__.load({
       'task.close': 'Close',
       'task.loading': 'Loading…',
       'task.loadFail': 'Could not load',
+      'task.lightbox': 'Image preview',
+      'task.lightboxOpen': 'View image {index} of {count}',
+      'task.lightboxOpenOne': 'View the original',
+      'task.lightboxClose': 'Close image preview',
+      'task.lightboxFail': 'This image could not be opened',
+      'task.lightboxHint': 'Press Escape or click the backdrop to close',
     };
 
     function fill(text, values) {
@@ -512,6 +524,32 @@ window.__ModuleLoader__.load({
       '.cfp-thumbBadge{position:absolute;left:5px;bottom:5px;padding:1px 5px;border-radius:4px;' +
       'background:rgba(0,0,0,.55);color:#fff;font-size:9.5px;line-height:14px;' +
       'font-variant-numeric:tabular-nums}' +
+      // --- lightbox ------------------------------------------------------
+      // Modelled on DSH's own ImageLightbox (ui-primitives): a document-level
+      // modal that renders the original at fit-to-viewport size, closes on
+      // Escape, a mask press, or its close control, and gives focus back to
+      // whatever opened it.
+      //
+      // It MUST be its own layer above the dialog, not a child of it. The
+      // dialog is `width:min(92vw,520px)` with `overflow:hidden`, so a nested
+      // lightbox would be clipped to a 520px column and could never show an
+      // image larger than the card that already shows it.
+      '.cfp-lightbox{position:fixed;inset:0;z-index:2147483003;display:flex;' +
+      'align-items:center;justify-content:center;background:rgba(0,0,0,.78);' +
+      'pointer-events:auto;padding:24px;box-sizing:border-box}' +
+      '.cfp-lightbox *{box-sizing:border-box}' +
+      // `object-fit:contain` + `max-*` is what keeps the whole picture visible
+      // and undistorted at any window size. There is no zoom, matching DSH.
+      '.cfp-lightboxImg{display:block;max-width:100%;max-height:100%;' +
+      'width:auto;height:auto;object-fit:contain;border-radius:6px;' +
+      'box-shadow:0 18px 48px rgba(0,0,0,.5);cursor:zoom-out}' +
+      '.cfp-lightboxClose{position:absolute;top:16px;right:16px;width:32px;height:32px;' +
+      'display:inline-flex;align-items:center;justify-content:center;padding:0;' +
+      'border:0;border-radius:8px;background:rgba(255,255,255,.14);color:#fff;' +
+      'font-family:inherit;font-size:17px;line-height:1;cursor:pointer;' +
+      'transition:background .15s ease}' +
+      '.cfp-lightboxClose:hover{background:rgba(255,255,255,.26)}' +
+      '.cfp-lightboxMsg{color:rgba(255,255,255,.82);font-size:13px}' +
       '.cfp-noImages{padding:14px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;' +
       'text-align:center;color:var(--dsw-alias-label-tertiary);font-size:11.5px}' +
       // A failed image load replaces the picture with a sentence, so the cell
@@ -1303,6 +1341,100 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Full-window image preview.
+     *
+     * Follows DSH's own lightbox (ui-primitives `ImageLightbox`): the original
+     * is rendered at fit-to-viewport size, and it closes on Escape, a press on
+     * the mask, or the close control — restoring focus to whoever opened it.
+     *
+     * Rendered as a sibling of the dialog, never inside it: the dialog is
+     * `width:min(92vw,520px)` with `overflow:hidden`, so a nested lightbox
+     * would be clipped to that column and be no larger than the thumbnail.
+     *
+     * There is no zoom level, matching DSH. Only clicks on the backdrop close
+     * the lightbox — clicking the picture itself does nothing, so a user
+     * zooming in with the browser's own zoom cannot dismiss it by accident.
+     */
+    function ImageLightbox(props) {
+      var t = props.t;
+      var src = props.src;
+      var alt = props.alt;
+      var onClose = props.onClose;
+
+      var closeRef = React.useRef(null);
+      var failedState = React.useState(false);
+      var failed = failedState[0];
+      var setFailed = failedState[1];
+
+      // `onClose` is an inline arrow at the call site, so its identity changes
+      // on every render. Holding it in a ref keeps the Escape listener mounted
+      // once instead of being torn down and re-added on every parent render.
+      var onCloseRef = React.useRef(onClose);
+      onCloseRef.current = onClose;
+
+      // Escape closes. `capture` + `stopPropagation` matters here: the dialog
+      // underneath has its own Escape handler that would otherwise also fire
+      // and close the whole dialog in the same keypress.
+      React.useEffect(function () {
+        function onKeyDown(event) {
+          if (event.key !== 'Escape') return;
+          event.stopPropagation();
+          if (onCloseRef.current) onCloseRef.current();
+        }
+        document.addEventListener('keydown', onKeyDown, true);
+        return function () { document.removeEventListener('keydown', onKeyDown, true); };
+      }, []);
+
+      // Move focus to the close button and give it back on unmount, so the
+      // keyboard user lands where they left off instead of at the page top.
+      React.useEffect(function () {
+        var previous = null;
+        try { previous = document.activeElement; } catch (error) { /* ignore */ }
+        var timer = setTimeout(function () {
+          try { if (closeRef.current && closeRef.current.focus) closeRef.current.focus(); } catch (error) { /* ignore */ }
+        }, 0);
+        return function () {
+          clearTimeout(timer);
+          try {
+            if (previous && previous.focus && document.contains(previous)) previous.focus();
+          } catch (error) { /* ignore */ }
+        };
+      }, []);
+
+      return h('div', {
+        className: 'cfp-lightbox',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': t('task.lightbox'),
+        onMouseDown: function (event) {
+          // Backdrop only. A press that starts on the image and ends here must
+          // not dismiss it, which is why this tests the target identity.
+          if (event.target === event.currentTarget) onClose();
+        },
+      },
+        failed
+          ? h('div', { className: 'cfp-lightboxMsg' }, t('task.lightboxFail'))
+          : h('img', {
+              className: 'cfp-lightboxImg',
+              src: src,
+              alt: alt || t('task.lightbox'),
+              onError: function () { setFailed(true); },
+            }),
+        h('button', {
+          className: 'cfp-lightboxClose',
+          type: 'button',
+          ref: closeRef,
+          title: t('task.lightboxClose') + ' · ' + t('task.lightboxHint'),
+          'aria-label': t('task.lightboxClose'),
+          onClick: function (event) {
+            event.stopPropagation();
+            onClose();
+          },
+        }, '\u2715')
+      );
+    }
+
+    /**
      * One task's details: prompts, timing, and images.
      *
      * Fetched when mounted, because the snapshot deliberately carries none of
@@ -1319,6 +1451,14 @@ window.__ModuleLoader__.load({
       var state = React.useState({ loading: true, error: '', task: null });
       var view = state[0];
       var setView = state[1];
+
+      // Which image the lightbox is showing: an index into `task.images`, or
+      // null when it is closed. Held here rather than inside the gallery so
+      // re-opening the same task keeps the dialog mounted and the lightbox
+      // simply reappears.
+      var lightState = React.useState(null);
+      var lightboxIndex = lightState[0];
+      var setLightboxIndex = lightState[1];
 
       var copyState = React.useState('');
       var copyNote = copyState[0];
@@ -1406,12 +1546,16 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 key: 'img' + i,
                 title: task.images[i].filename,
+                // The accessible name says what pressing it does and where this
+                // image sits in the set — a bare filename would not tell a
+                // screen-reader user that this control opens a viewer.
+                'aria-label': fill(t('task.lightboxOpen'), { index: i + 1, count: count }),
+                // A click opens the lightbox at this index. It used to call
+                // window.open() on the proxy URL, which handed the image to a
+                // new browser tab: on the desktop shell that is a whole new
+                // window, and the user lost their place in the conversation.
                 onClick: function (index) {
-                  return function () {
-                    try {
-                      window.open(API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + index, '_blank', 'noopener');
-                    } catch (error) { /* popup blocked; the thumbnail still shows */ }
-                  };
+                  return function () { setLightboxIndex(index); };
                 }(i),
               },
                 // The proxy is same-origin, so this load is not affected by how
@@ -1448,11 +1592,8 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   key: 'single',
                   title: task.images[0].filename,
-                  onClick: function () {
-                    try {
-                      window.open(API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=0', '_blank', 'noopener');
-                    } catch (error) { /* popup blocked; the thumbnail still shows */ }
-                  },
+                  'aria-label': t('task.lightboxOpenOne'),
+                  onClick: function () { setLightboxIndex(0); },
                 }, h('img', {
                   src: API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=0',
                   alt: t('task.images').replace('{n}', '1'),
@@ -1536,7 +1677,10 @@ window.__ModuleLoader__.load({
         }
       }
 
-      return h('div', {
+      // The dialog and the lightbox are siblings sharing one fragment: the
+      // lightbox needs its own stacking layer above the dialog, so it cannot be
+      // nested inside the card that clips its own overflow.
+      var dialogNode = h('div', {
         className: 'cfp-mask',
         onMouseDown: function (event) {
           // Only the backdrop itself closes: a drag that starts inside the card
@@ -1566,6 +1710,20 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cfp-modalBody' }, body)
         )
       );
+
+      var lightboxNode = null;
+      if (lightboxIndex !== null && task && task.images && task.images[lightboxIndex]) {
+        var lightImage = task.images[lightboxIndex];
+        lightboxNode = h(ImageLightbox, {
+          key: 'lightbox',
+          t: t,
+          src: API_IMAGE + '?id=' + encodeURIComponent(taskId) + '&i=' + lightboxIndex,
+          alt: lightImage.filename || t('task.lightbox'),
+          onClose: function () { setLightboxIndex(null); },
+        });
+      }
+
+      return h(React.Fragment, null, dialogNode, lightboxNode);
     }
 
     function ProgressRow(props) {

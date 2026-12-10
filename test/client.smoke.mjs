@@ -34,6 +34,11 @@ const React = {
     return [typeof initial === 'function' ? initial() : initial, () => {}];
   },
   useEffect() {},
+  // The lightbox holds DOM nodes (its close button and the element to restore
+  // focus to), so the stub has to provide a ref shape rather than undefined.
+  useRef(initial) {
+    return { current: initial === undefined ? null : initial };
+  },
 };
 
 function fakeRequire(name) {
@@ -228,6 +233,9 @@ test('the dictionary covers every key the row can ask for', () => {
     'task.imagesOne', 'task.seed', 'task.seedCopy', 'task.noImages', 'task.noPrompt',
     'task.imageUnavailable',
     'task.copy', 'task.copied', 'task.copyFail', 'task.close', 'task.loading', 'task.loadFail',
+    // Lightbox: the dialog label, the close tooltip, and the failure sentence.
+    'task.lightbox', 'task.lightboxClose', 'task.lightboxFail', 'task.lightboxHint',
+    'task.lightboxOpen', 'task.lightboxOpenOne',
   ];
   for (const key of required) {
     assert.equal(typeof dicts.zh[key], 'string', `zh.${key}`);
@@ -311,4 +319,100 @@ test('the running row shows live progress, not the section heading again', () =>
   assert.ok(/liveStage/.test(SRC), 'the panel accepts a live stage');
   assert.ok(/livePercent/.test(SRC), 'the panel accepts a live percent');
   assert.ok(/liveElapsed/.test(SRC), 'the panel accepts a live elapsed time');
+});
+
+/**
+ * The image lightbox.
+ *
+ * Three facts, each of which was a deliberate decision and each of which a
+ * future edit could silently undo:
+ *
+ *   1. It opens in the window, not inside the 520px dialog card, so it needs a
+ *      stacking layer of its own above the dialog's 2147483002.
+ *   2. Clicking an image opens the lightbox instead of `window.open`-ing a new
+ *      browser tab, which on the desktop shell is a whole new window.
+ *   3. It closes on Escape, on a backdrop press, and on its close button, and
+ *      keeps its Escape from also reaching the dialog underneath.
+ */
+test('the image lightbox is its own layer above the dialog', () => {
+  // Its own layer, above the dialog (2147483002) and the panel (2147483001).
+  const z = /\.cfp-lightbox\{[^}]*z-index:(\d+)/.exec(SRC);
+  assert.ok(z, '.cfp-lightbox declares a z-index');
+  assert.ok(
+    Number(z[1]) > 2147483002,
+    `the lightbox (${z && z[1]}) must sit above the dialog (2147483002)`,
+  );
+
+  // Fixed to the viewport: `inset:0` on a fixed element is what makes it cover
+  // the whole window rather than the dialog's box.
+  assert.ok(/\.cfp-lightbox\{[^}]*position:fixed/.test(SRC), 'the lightbox is fixed to the viewport');
+  assert.ok(/\.cfp-lightbox\{[^}]*inset:0/.test(SRC), 'the lightbox covers the viewport');
+
+  // The original is scaled to fit, never cropped.
+  assert.ok(/\.cfp-lightboxImg\{[^}]*object-fit:contain/.test(SRC), 'the image fits inside the viewport');
+  assert.ok(/\.cfp-lightboxImg\{[^}]*max-width:100%/.test(SRC), 'the image is bounded by the viewport');
+  assert.ok(/\.cfp-lightboxImg\{[^}]*max-height:100%/.test(SRC), 'the image is bounded by the viewport');
+});
+
+test('clicking an image opens the lightbox instead of a new tab', () => {
+  // The old behaviour: hand the proxy URL to a new browser tab.
+  assert.ok(
+    !/window\.open\(API_IMAGE/.test(SRC),
+    'the image cells must not window.open() the proxy URL any more',
+  );
+
+  // Opening is state, set from the click: one path for the grid, one for the
+  // single-image layout.
+  assert.ok(/setLightboxIndex\(index\)/.test(SRC), 'grid cells open the lightbox at their index');
+  assert.ok(/setLightboxIndex\(0\)/.test(SRC), 'the single-image layout opens index 0');
+  assert.ok(/setLightboxIndex\(null\)/.test(SRC), 'closing clears the index');
+
+  // A thumbnail is a button that opens a viewer, so its accessible name has to
+  // say so. A bare filename would leave a screen-reader user guessing.
+  assert.ok(
+    /'aria-label':\s*fill\(t\('task\.lightboxOpen'\),\s*\{\s*index:\s*i \+ 1,\s*count:\s*count\s*\}\)/.test(SRC),
+    'grid cells carry a "view image i of n" accessible name',
+  );
+  assert.ok(
+    /'aria-label':\s*t\('task\.lightboxOpenOne'\)/.test(SRC),
+    'the single-image button carries a "view the original" accessible name',
+  );
+});
+
+test('the lightbox closes on Escape, backdrop and its close control', () => {
+  // Escape is captured so it cannot reach the dialog's own Escape handler in
+  // the same keypress, which would close the dialog behind the lightbox.
+  // The `true` third argument to addEventListener is the whole point: the
+  // dialog below listens in the bubble phase, so a captured listener sees the
+  // key first and can stop it from reaching the dialog.
+  //
+  // The handler reads the latest `onClose` through a ref rather than closing
+  // over the prop: the prop is an inline arrow at the call site, so closing
+  // over it would tear down and re-add this listener on every parent render.
+  const escapeHandler = /function onKeyDown\(event\) \{\s*if \(event\.key !== 'Escape'\) return;\s*event\.stopPropagation\(\);\s*if \(onCloseRef\.current\) onCloseRef\.current\(\);\s*\}/;
+  assert.ok(escapeHandler.test(SRC), 'the lightbox handles Escape and stops it propagating');
+  assert.ok(
+    /document\.addEventListener\('keydown', onKeyDown, true\)/.test(SRC),
+    'the Escape listener runs in the capture phase so the dialog does not also see it',
+  );
+  assert.ok(
+    /document\.removeEventListener\('keydown', onKeyDown, true\)/.test(SRC),
+    'the listener is removed on unmount',
+  );
+
+  // Backdrop press — target identity, not "any press inside the lightbox".
+  assert.ok(
+    /className: 'cfp-lightbox'[\s\S]{0,600}?event\.target === event\.currentTarget/.test(SRC),
+    'only a press on the backdrop closes the lightbox',
+  );
+
+  // The close control exists and is labelled.
+  assert.ok(/className: 'cfp-lightboxClose'/.test(SRC), 'the lightbox has a close control');
+  assert.ok(/'aria-label': t\('task\.lightboxClose'\)/.test(SRC), 'the close control is labelled');
+
+  // aria-modal on the lightbox itself, matching DSH's ImageLightbox.
+  assert.ok(
+    /className: 'cfp-lightbox'[\s\S]{0,600}?'aria-modal': 'true'/.test(SRC),
+    'the lightbox is announced as a modal dialog',
+  );
 });
