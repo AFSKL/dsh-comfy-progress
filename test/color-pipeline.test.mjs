@@ -202,7 +202,11 @@ test('the dialog and panel are fixed layers above the chip', () => {
   assert.ok(/position:fixed/.test(panel), 'panel is fixed');
   assert.ok(/position:fixed/.test(mask), 'dialog mask is fixed');
   const zIndexOf = (block) => Number((/z-index:(\d+)/.exec(block) || [])[1]);
-  const chipZ = Number((/z-index:(\d+)/.exec(SRC.slice(SRC.indexOf('.cfp-root{'), SRC.indexOf('.cfp-root{') + 900)) || [])[1]);
+  // Read the z-index out of the `z-index:...;` declaration itself rather than
+  // out of a fixed-size window after the selector: the window silently returns
+  // NaN as soon as a comment above the declaration grows, which is a test
+  // failure for a harmless edit.
+  const chipZ = Number((/z-index:(\d+)/.exec(SRC.slice(SRC.indexOf('.cfp-root{'))) || [])[1]);
   assert.ok(zIndexOf(panel) > chipZ, `panel z ${zIndexOf(panel)} must clear the chip z ${chipZ}`);
   assert.ok(zIndexOf(mask) > zIndexOf(panel), 'the dialog must cover the panel');
 });

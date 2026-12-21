@@ -310,3 +310,33 @@ test('resetting the position does not reload the page', () => {
     'the chip listens for it',
   );
 });
+
+test('an unlocked chip owns touch gestures so a finger can drag it', () => {
+  // Reported on a phone: the chip could not be moved by touch. Without
+  // `touch-action:none` the browser claims a finger drag on the chip as a
+  // page scroll and fires pointercancel the moment the finger moves, so the
+  // drag handler never sees pointermove. It lives on the unlocked state only:
+  // a locked chip is not draggable and must not block scrolling over itself.
+  //
+  // Strip whole-line `//` comments first: the comment above the declaration
+  // names touch-action too, and a regex over raw source would match it and
+  // report the base rule as disabling scroll when it does not.
+  const code = SRC.split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
+  assert.ok(
+    /\.cfp-root\[data-locked="false"\]\{[^}]*touch-action:none/.test(code),
+    'only an unlocked chip turns off touch panning',
+  );
+  assert.ok(
+    !/\.cfp-root\{[^}]*touch-action:none/.test(code),
+    'the base rule must not disable scrolling for a locked chip or its buttons',
+  );
+
+  // And the pointerdown handler prevents the browser's own text-selection /
+  // image-drag gesture for touch, belt-and-braces for engines that ignore the
+  // CSS. Mouse presses are left alone so a button click is not swallowed.
+  const pointer = code.slice(code.indexOf('function onPointerDown'), code.indexOf('function toggleLock'));
+  assert.ok(
+    /if \(event\.pointerType === 'touch' && event\.cancelable\) \{\s*try \{ event\.preventDefault\(\); \}/.test(pointer),
+    'the touch-only preventDefault exists on pointerdown',
+  );
+});

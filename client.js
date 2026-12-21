@@ -356,12 +356,14 @@ window.__ModuleLoader__.load({
       // Width follows the content. The old fixed 33.333% shrank the row whenever
       // the chip was pushed right, which is what squeezed the text.
       'width:max-content;max-width:min(92vw,640px);pointer-events:auto;' +
-      // Above the conversation chrome so the chip is always the thing under the
-      // pointer where it is drawn. Combined with the TOP_SAFE_INSET clamp in
-      // resolvePosition(), it can no longer be pushed under the title bar.
+      // Touch: without this the browser treats a finger drag on the chip as a
+      // page scroll and fires pointercancel as soon as the finger moves — the
+      // chip never gets a pointermove. `touch-action:none` hands the gesture
+      // to the pointer handlers instead. It is on the unlocked state only:
+      // a locked chip has nothing to drag, so scrolling over it keeps working.
       'z-index:2147483000;' +
       'user-select:none;transition:opacity .2s ease,background .15s ease,box-shadow .15s ease}' +
-      '.cfp-root[data-locked="false"]{cursor:grab}' +
+      '.cfp-root[data-locked="false"]{cursor:grab;touch-action:none}' +
       '.cfp-root[data-locked="false"]:active{cursor:grabbing}' +
       '.cfp-root[data-dragging="true"]{transition:none;box-shadow:0 6px 20px rgba(0,0,0,.22)}' +
       // bg-layer-2 resolves to the SAME colour as layer-1 in light mode, so a
@@ -1012,6 +1014,18 @@ window.__ModuleLoader__.load({
 
         // Drop any drag that never finished before starting this one.
         stopDrag();
+
+        // Touch: keep the browser from starting a text selection or an
+        // image drag on a finger press, both of which steal the pointer and
+        // fire pointercancel before a move ever reaches us. Not on mouse: a
+        // mousedown preventDefault would also swallow the click on buttons
+        // inside the chip (the pin is reachable, the queue toggle handles its
+        // own press). `touch-action:none` on the unlocked chip does the same
+        // job for touch at the CSS layer; this is the belt for browsers that
+        // ignore it.
+        if (event.pointerType === 'touch' && event.cancelable) {
+          try { event.preventDefault(); } catch (error) { /* ignore */ }
+        }
 
         setDragging(true);
         if (chip.setPointerCapture && event.pointerId !== undefined) {

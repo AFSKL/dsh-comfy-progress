@@ -324,7 +324,7 @@ node test/verify_boot.mjs         # 启动图一致性（需本地 profile）
 node test/verify_profile.mjs      # 全 profile factory id 检查（需本地 profile）
 ```
 
-**共 190 条断言，9 个可跑文件**（后两个依赖本地 profile，CI 里跳过）。
+**共 191 条断言，9 个可跑文件**（后两个依赖本地 profile，CI 里跳过）。
 
 全部零外部依赖，只用 Node 内置模块（`node:fs/promises`、`node:os`、`node:path`、`node:http`）。
 
