@@ -66,7 +66,10 @@ jobs:
         id: meta
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
-      # Build the Release body from the README's 更新记录 section.
+      # Build the Release body from a per-version notes file
+      # (.github/release-notes/<version>.md) when one exists — small patch
+      # releases use that instead of adding a heading to the README changelog —
+      # otherwise from the README's 更新记录 section.
       #
       # The default `generate_release_notes` only lists commit subjects, which is
       # not what a person upgrading needs: it cannot say "the finished list no
@@ -80,7 +83,7 @@ jobs:
       # makes every line start with stray spaces. A real file has no such
       # interaction with YAML indentation. It is `.cjs` because this package sets
       # `"type": "module"`, which would make a `.js` file ESM and reject `require`.
-      - name: Compose release notes from the README
+      - name: Compose release notes
         id: notes
         run: |
           set -euo pipefail

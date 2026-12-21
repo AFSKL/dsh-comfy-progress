@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Compose the GitHub Release body from the README's 更新记录 section.
+ * Compose the GitHub Release body from the README's 更新记录 section, or from
+ * a per-version notes file for small patch releases.
  *
  * Why this exists instead of `generate_release_notes: true`:
  *
@@ -9,11 +10,16 @@
  * changes ("the finished list no longer survives a restart"). Those need to be
  * the first thing a person reads, and a commit subject cannot say them.
  *
- * The README already documents every version in a 更新记录 section, so the body
- * is taken from there rather than maintained a second time. One source means the
- * Release and the README cannot disagree.
+ * Main source: the README's 更新记录 section, where the larger releases are
+ * documented. One source means the Release and the README cannot disagree.
  *
- * Usage: node .github/release-notes.js <output-path>
+ * Small patch releases are allowed to skip the README changelog — they do not
+ * need a heading in the README that grows with every tiny fix. For those, a
+ * `.github/release-notes/<version>.md` file supplies the body instead. It is
+ * still part of the repo and therefore versioned with the tag, and it lives
+ * outside `package.json#files`, so it never ships in the npm archive.
+ *
+ * Usage: node .github/release-notes.cjs <output-path>
  */
 const fs = require('fs');
 const path = require('path');
@@ -28,6 +34,24 @@ if (!OUT) {
 const ROOT = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const version = pkg.version;
+
+/**
+ * A small release can carry its own notes file instead of a README section.
+ * Checked first so a patch release does not need to touch the README changelog.
+ */
+const notesFile = path.join(ROOT, '.github', 'release-notes', `${version}.md`);
+if (fs.existsSync(notesFile)) {
+  const note = fs.readFileSync(notesFile, 'utf8').trim();
+  if (!note) {
+    console.error(`.github/release-notes/${version}.md is empty`);
+    process.exit(1);
+  }
+  // The file may already start with its own heading; do not double it.
+  const body = /^#{1,2}\s/.test(note) ? note : `## v${version}\n\n${note}`;
+  fs.writeFileSync(OUT, body + '\n');
+  console.log(`release notes for v${version} from .github/release-notes/${version}.md: ${body.length} chars`);
+  process.exit(0);
+}
 
 const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
 const lines = readme.split('\n');
